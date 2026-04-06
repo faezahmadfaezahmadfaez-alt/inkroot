@@ -240,7 +240,8 @@
   <body class="flex h-screen overflow-hidden">
     <!-- Book Spine Sidebar -->
     <aside
-      class="w-[240px] bg-surface border-r border-border flex flex-col h-full shrink-0 transition-colors duration-300"
+      id="sidebar"
+      class="hidden md:flex w-[240px] bg-surface border-r border-border flex-col h-full shrink-0 transition-colors duration-300 absolute md:relative z-40"
     >
       <div class="p-6 border-b border-border">
         <h1 class="text-3xl font-serif font-bold text-accent">Inkroot</h1>
@@ -320,6 +321,9 @@
 
     <!-- Main Content Area -->
     <main class="flex-1 h-full overflow-y-auto relative">
+      <button id="sidebar-toggle" class="md:hidden p-4 text-text">
+        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16m-7 6h7"></path></svg>
+      </button>
       <div id="app-content" class="w-full h-full"></div>
     </main>
 
@@ -452,6 +456,13 @@
         const hash = window.location.hash || "#/";
         console.log(`[Router] Navigated to: ${hash}`);
 
+        // Hide sidebar on mobile after navigation
+        if (window.innerWidth < 768) {
+          const sidebar = document.getElementById('sidebar');
+          sidebar.classList.add('hidden');
+          sidebar.classList.remove('flex');
+        }
+
         // Clear previous content
         const appContent = document.getElementById("app-content");
         appContent.innerHTML = `
@@ -461,6 +472,13 @@
         </div>
       `;
       };
+
+      // Sidebar Toggle Logic
+      document.getElementById('sidebar-toggle').addEventListener('click', () => {
+        const sidebar = document.getElementById('sidebar');
+        sidebar.classList.toggle('hidden');
+        sidebar.classList.toggle('flex');
+      });
 
       window.addEventListener("hashchange", (e) => {
         if (e.oldURL) {
@@ -599,13 +617,17 @@
               
               // Insert into public.users table
               if (data?.user) {
-                await window.sb.from("users").insert({
+                const { error: insertError } = await window.sb.from("users").insert({
                   id: data.user.id,
                   username: username || email.split('@')[0],
                   display_name: display_name || "New Writer",
                   role: role || "user",
                   city: city || ""
                 });
+                if (insertError) {
+                  console.error("Error inserting user profile:", insertError);
+                  window.showToast("Profile creation failed: " + insertError.message, "error");
+                }
               }
               
               window.showToast(
@@ -632,6 +654,8 @@
 
       // 2. Profile Module
       window.renderProfile = async (username) => {
+        const decodedUsername = decodeURIComponent(username);
+        console.log("renderProfile called with username:", decodedUsername);
         const appContent = document.getElementById("app-content");
 
         // Loading state
@@ -677,14 +701,40 @@
             
             user = data;
             isOwnProfile = true;
-          } else if (username) {
-            const { data, error } = await window.sb
+          } else if (decodedUsername) {
+            // Fetch all users and filter in JS to handle trailing spaces/inconsistencies
+            let { data, error } = await window.sb
               .from("users")
-              .select("*")
-              .eq("username", username)
-              .maybeSingle();
+              .select("*");
+            
+            console.log("Query result for all users, searching for:", decodedUsername.trim());
+            
             if (error) throw error;
-            user = data;
+            
+            user = data.find(u => u.username && u.username.trim() === decodedUsername.trim()) || null;
+
+            // If not found by username, try lookup by ID
+            if (!user) {
+              console.log("Not found by username, trying ID lookup for:", decodedUsername);
+              const { data: idData, error: idError } = await window.sb
+                .from("users")
+                .select("*")
+                .eq("id", decodedUsername)
+                .maybeSingle();
+              
+              if (idError) console.error("Error during ID lookup:", idError);
+              user = idData;
+            }
+
+            // Debug: If still not found, list all users to see what's in the DB
+            if (!user) {
+              const { data: allUsers, error: allUsersError } = await window.sb
+                .from("users")
+                .select("username, display_name, id")
+                .limit(50);
+              console.log("Debug: First 50 users in DB:", allUsers);
+            }
+
             isOwnProfile = currentUser?.id === user?.id;
           } else {
             appContent.innerHTML = `<div class="p-8 text-center"><h2 class="text-2xl font-serif">Please sign in to view your profile</h2></div>`;
@@ -692,7 +742,8 @@
           }
 
           if (!user) {
-            appContent.innerHTML = `<div class="p-8 text-center"><h2 class="text-2xl font-serif">User not found</h2></div>`;
+            console.log("User not found for username:", decodedUsername);
+            appContent.innerHTML = `<div class="p-8 text-center"><h2 class="text-2xl font-serif">User not found (username: ${decodedUsername})</h2></div>`;
             return;
           }
 
@@ -1353,7 +1404,8 @@
 
         if (hash.startsWith("#/profile")) {
           const parts = hash.split("/");
-          const username = parts[2]; // can be undefined for current user
+          let username = parts[2];
+          if (username === "") username = undefined;
           window.renderProfile(username);
         } else {
           // Fallback to original behavior
@@ -1792,17 +1844,21 @@
 
           const { data: writers, error } = await window.sb
             .from("users")
-            .select("id, username, display_name, avatar_url, bio, city, lighthouse_points")
-            .eq("is_banned", false)
+            .select("id, username, display_name, avatar_url, bio, city, lighthouse_points, is_banned")
             .order("lighthouse_points", { ascending: false })
             .limit(50);
+
+          console.log("Debug: All fetched writers:", writers);
 
           if (error) {
             feedContainer.innerHTML = `<div class="col-span-full text-center text-red-500">Error: ${error.message}</div>`;
             return;
           }
 
-          feedContainer.innerHTML = writers.map(writer => {
+          const activeWriters = writers.filter(w => w.is_banned === false);
+          console.log("Debug: Active writers (not banned):", activeWriters);
+
+          feedContainer.innerHTML = activeWriters.map(writer => {
             const name = writer.display_name || writer.username || "Anonymous";
             const initials = name.substring(0, 2).toUpperCase();
             const avatar = writer.avatar_url 
@@ -1822,7 +1878,7 @@
                   <span class="text-[10px] uppercase tracking-widest font-bold text-text/40">Lighthouse Pts</span>
                 </div>
                 <div class="flex gap-2 w-full">
-                  <a href="#/profile/${writer.username}" class="flex-1 py-2 bg-bg border border-border rounded font-medium hover:text-accent transition-colors">Profile</a>
+                  <a href="#/profile/${writer.username || writer.id}" class="flex-1 py-2 bg-bg border border-border rounded font-medium hover:text-accent transition-colors">Profile</a>
                 </div>
               </div>
             `;
