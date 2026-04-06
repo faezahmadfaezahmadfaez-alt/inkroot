@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS public.notifications (
     type TEXT NOT NULL,
     content TEXT NOT NULL,
     link TEXT,
-    is_read BOOLEAN DEFAULT false,
+    read BOOLEAN DEFAULT false,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
@@ -106,8 +106,60 @@ CREATE OR REPLACE POLICY "Authenticated users can toggle follows" ON public.foll
 -- ALTER TABLE public.works ADD COLUMN IF NOT EXISTS cta_link TEXT;
 -- ALTER TABLE public.works ADD COLUMN IF NOT EXISTS cta_text TEXT;
 
--- 7. Enable Real-time for these tables
--- Run these individually if the publication already exists
--- ALTER PUBLICATION supabase_realtime ADD TABLE public.support_tickets;
--- ALTER PUBLICATION supabase_realtime ADD TABLE public.support_messages;
--- ALTER PUBLICATION supabase_realtime ADD TABLE public.notifications;
+-- 7. Support Tickets and Messages
+CREATE TABLE IF NOT EXISTS public.support_tickets (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    status TEXT DEFAULT 'pending', -- 'pending', 'resolved'
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL,
+    UNIQUE(user_id)
+);
+
+ALTER TABLE public.support_tickets ENABLE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE POLICY "Users can manage their own tickets" ON public.support_tickets
+    FOR ALL USING (auth.uid() = user_id);
+
+CREATE OR REPLACE POLICY "Admins can manage all tickets" ON public.support_tickets
+    FOR ALL USING (
+        EXISTS (
+            SELECT 1 FROM public.users
+            WHERE id = auth.uid() AND role = 'admin'
+        )
+    );
+
+CREATE TABLE IF NOT EXISTS public.support_messages (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    ticket_id UUID NOT NULL REFERENCES public.support_tickets(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    message TEXT NOT NULL,
+    sender_role TEXT NOT NULL, -- 'user', 'admin'
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
+);
+
+ALTER TABLE public.support_messages ENABLE ROW LEVEL SECURITY;
+
+CREATE OR REPLACE POLICY "Users can see messages for their tickets" ON public.support_messages
+    FOR SELECT USING (
+        EXISTS (
+            SELECT 1 FROM public.support_tickets
+            WHERE id = ticket_id AND user_id = auth.uid()
+        )
+    );
+
+CREATE OR REPLACE POLICY "Users can insert messages for their tickets" ON public.support_messages
+    FOR INSERT WITH CHECK (
+        EXISTS (
+            SELECT 1 FROM public.support_tickets
+            WHERE id = ticket_id AND user_id = auth.uid()
+        )
+    );
+
+CREATE OR REPLACE POLICY "Admins can manage all messages" ON public.support_messages
+    FOR ALL USING (
+        EXISTS (
+            SELECT 1 FROM public.users
+            WHERE id = auth.uid() AND role = 'admin'
+        )
+    );
