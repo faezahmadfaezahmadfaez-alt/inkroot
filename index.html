@@ -298,6 +298,16 @@
           class="block px-4 py-2 rounded hover:bg-bg transition-colors"
           >My Desk</a
         >
+        <a
+          href="#/about"
+          class="block px-4 py-2 rounded hover:bg-bg transition-colors"
+          >About Me</a
+        >
+        <a
+          href="#/rules"
+          class="block px-4 py-2 rounded hover:bg-bg transition-colors"
+          >Rules & Regulations</a
+        >
       </nav>
 
       <div class="p-4 border-t border-border flex flex-col gap-3">
@@ -465,6 +475,12 @@
 
         // Clear previous content
         const appContent = document.getElementById("app-content");
+        if (window.lastHash === hash && appContent.innerHTML.trim() !== "") {
+          console.log(`[Router] Hash unchanged, skipping re-render: ${hash}`);
+          return;
+        }
+        window.lastHash = hash;
+        
         appContent.innerHTML = `
         <div class="p-8">
           <h2 class="text-2xl font-serif mb-4">Route: ${hash}</h2>
@@ -1407,6 +1423,10 @@
           let username = parts[2];
           if (username === "") username = undefined;
           window.renderProfile(username);
+        } else if (hash === "#/about") {
+          window.renderAbout();
+        } else if (hash === "#/rules") {
+          window.renderRules();
         } else {
           // Fallback to original behavior
           const appContent = document.getElementById("app-content");
@@ -1417,6 +1437,85 @@
           </div>
         `;
         }
+      };
+
+      window.renderAbout = () => {
+        const appContent = document.getElementById("app-content");
+        appContent.innerHTML = `
+          <div class="max-w-4xl mx-auto p-8 md:p-16">
+            <div class="grid md:grid-cols-2 gap-12 items-center">
+              <div class="space-y-6">
+                <h2 class="text-5xl font-serif font-bold text-text">About Inkroot</h2>
+                <p class="text-lg text-text/80 leading-relaxed">
+                  Inkroot was born from a simple belief: every story deserves a home, and every writer deserves a sanctuary. It is a curated space designed to ignite creativity, foster meaningful connections, and celebrate the art of storytelling in all its forms.
+                </p>
+                <p class="text-lg text-text/80 leading-relaxed">
+                  Whether you are crafting your first chapter, exploring new genres, or seeking constructive feedback, Inkroot provides the tools and community to help your writing flourish.
+                </p>
+              </div>
+              <div class="relative">
+                <div class="absolute inset-0 bg-accent/20 rounded-2xl transform rotate-3"></div>
+                <img src="${window.location.origin}/about-faez.jpg" alt="Faez Ahmad" class="relative rounded-2xl shadow-2xl w-full object-cover aspect-[3/4]">
+              </div>
+            </div>
+
+            <div class="mt-16 pt-16 border-t border-border">
+              <h3 class="text-3xl font-serif font-bold mb-8 text-center">The Curator</h3>
+              <div class="max-w-2xl mx-auto text-center space-y-4">
+                <p class="text-lg text-text/80 leading-relaxed">
+                  Curated by <strong>Faez Ahmad</strong>, Inkroot is more than just a platform—it's a labor of love dedicated to the written word. Faez envisioned a space that bridges the gap between solitary writing and community engagement, creating an environment where writers can grow together.
+                </p>
+                <p class="text-lg text-text/80 leading-relaxed">
+                  When not curating stories, you might find him lost in nostalgia, exploring new narratives, or simply enjoying the quiet moments that inspire the next great story.
+                </p>
+              </div>
+            </div>
+          </div>
+        `;
+      };
+
+      window.renderRules = () => {
+        const appContent = document.getElementById("app-content");
+        appContent.innerHTML = `
+          <div class="max-w-3xl mx-auto p-12">
+            <h2 class="text-4xl font-serif font-bold mb-8">Rules & Regulations</h2>
+            <div class="space-y-6">
+              <section>
+                <h3 class="text-2xl font-serif font-bold mb-3">Community Rules</h3>
+                <ul class="list-disc list-inside text-text/80 space-y-3">
+                  <li><strong>Respect & Safety:</strong> Inkroot is a safe space for all storytellers. Harassment, bullying, flirting, or any form of inappropriate behavior will not be tolerated. Keep all discussions focused on writing and community-related topics.</li>
+                  <li><strong>Zero Tolerance:</strong> We maintain a zero-tolerance policy for inappropriate conduct. The administration reserves the right to immediately ban any user found violating these rules. This includes the permanent removal of their profile, all associated posts, and comments.</li>
+                  <li><strong>Originality:</strong> No plagiarism. All work must be original.</li>
+                  <li><strong>Appropriateness:</strong> Keep content appropriate for the community.</li>
+                </ul>
+              </section>
+              <section>
+                <h3 class="text-2xl font-serif font-bold mb-3">Instruction Manual</h3>
+                <div class="text-text/80 space-y-4">
+                  <p>Welcome to Inkroot, your sanctuary for the written word. This guide will help you navigate the platform and make the most of your creative journey.</p>
+                  
+                  <h4 class="font-bold">Navigation Guide</h4>
+                  <ul class="list-disc list-inside space-y-1">
+                    <li><strong>Home:</strong> Your landing page. Here you can find the "Featured Beacon" and the latest active Spark Challenge.</li>
+                    <li><strong>Discover:</strong> Explore the main feed of stories. Filter by Global, Local (your city), Following, or browse all Writers.</li>
+                    <li><strong>Write:</strong> Your creative studio. Draft, edit, and publish your work. Customize with Genre, Type (Standalone/Series), and Feedback Mode.</li>
+                    <li><strong>Writers Map:</strong> Visualize and add literary locations.</li>
+                    <li><strong>Events:</strong> Stay updated on literary gatherings and post your own.</li>
+                    <li><strong>Wallet:</strong> Manage your Ink balance, Spark Pass, tokens (Quills, Ink Pens, Ball Points), and store purchases.</li>
+                    <li><strong>Spark Challenge:</strong> Participate in weekly writing prompts. Choose from Sprint, Flow, or Marathon levels.</li>
+                    <li><strong>Spark Board:</strong> View the leaderboard for Spark Challenges.</li>
+                    <li><strong>Admin:</strong> Restricted area for site configuration.</li>
+                    <li><strong>My Desk (Profile):</strong> Your personal hub for works, stats (Lighthouse Points), and settings.</li>
+                    <li><strong>About Me:</strong> Learn about Inkroot's vision.</li>
+                  </ul>
+
+                  <h4 class="font-bold">Lighthouse Points</h4>
+                  <p>Lighthouse Points measure your influence and activity. Earn them by Sharing (15 pts), Spark Challenges (10 pts), Exchanges (25 pts), and Sprints (5 pts). Higher points help you rank higher in the Writers directory.</p>
+                </div>
+              </section>
+            </div>
+          </div>
+        `;
       };
 
       // Update Auth Button click handler to open modal
@@ -1559,7 +1658,7 @@
               ${beaconWork ? `
                 <section class="relative">
                   <div class="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
-                    <div class="lg:col-span-7 space-y-8">
+                    <div class="lg:col-span-12 text-center space-y-8 max-w-3xl mx-auto">
                       <div class="inline-flex items-center gap-3 px-4 py-1 rounded-full bg-accent/10 text-accent text-xs font-bold uppercase tracking-widest">
                         <span class="relative flex h-2 w-2">
                           <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-accent opacity-75"></span>
@@ -1572,17 +1671,17 @@
                         ${beaconWork.title}
                       </h1>
                       
-                      <div class="text-xl md:text-2xl font-serif italic text-text/60 leading-relaxed max-w-2xl">
+                      <div class="text-xl md:text-2xl font-serif italic text-text/60 leading-relaxed">
                         "${beaconWork.content ? beaconWork.content.replace(/<[^>]*>?/gm, "").substring(0, 200) + "..." : ""}"
                       </div>
                       
-                      <div class="flex flex-wrap items-center gap-8 pt-4">
+                      <div class="flex flex-wrap items-center justify-center gap-8 pt-4">
                         <div class="flex items-center gap-4">
                           ${beaconWork.author?.avatar_url ? 
                             `<img src="${beaconWork.author.avatar_url}" class="w-12 h-12 rounded-full object-cover border-2 border-accent/20">` : 
                             `<div class="w-12 h-12 rounded-full bg-accent text-bg flex items-center justify-center text-xl font-serif font-bold">${(beaconWork.author?.display_name || beaconWork.author?.username || "A").substring(0,1).toUpperCase()}</div>`
                           }
-                          <div>
+                          <div class="text-left">
                             <div class="text-sm font-bold text-text">Written by</div>
                             <a href="#/profile/${beaconWork.author?.username}" class="text-lg font-serif hover:text-accent transition-colors">${beaconWork.author?.display_name || beaconWork.author?.username}</a>
                           </div>
@@ -1591,28 +1690,6 @@
                         <a href="#/work/${beaconWork.id}" class="px-10 py-4 bg-accent text-bg rounded-full font-bold text-lg hover:shadow-2xl hover:scale-105 transition-all duration-300">
                           Read Full Story
                         </a>
-                      </div>
-                    </div>
-                    
-                    <div class="lg:col-span-5 hidden lg:block">
-                      <div class="aspect-[4/5] bg-surface border-2 border-border rounded-[2rem] p-12 flex flex-col justify-center items-center text-center relative overflow-hidden group shadow-inner">
-                        <div class="absolute inset-0 bg-[url('https://www.transparenttextures.com/patterns/paper-fibers.png')] opacity-10"></div>
-                        <div class="absolute inset-0 bg-accent/5 opacity-0 group-hover:opacity-100 transition-opacity duration-700"></div>
-                        <div class="text-9xl font-serif text-accent/5 select-none absolute -top-8 -left-4">“</div>
-                        <div class="relative z-10 space-y-8">
-                          <div class="w-16 h-0.5 bg-accent/20 mx-auto"></div>
-                          <p class="text-2xl font-serif italic text-text/50 leading-relaxed px-4">
-                            ${(() => {
-                              const plainText = beaconWork.content ? beaconWork.content.replace(/<[^>]*>?/gm, "") : "";
-                              if (plainText.length < 100) return plainText;
-                              // Try to find a nice middle section or just use the start if too short for the offset
-                              const start = plainText.length > 300 ? 120 : 0;
-                              return plainText.substring(start, start + 200) + "...";
-                            })()}
-                          </p>
-                          <div class="w-16 h-0.5 bg-accent/20 mx-auto"></div>
-                        </div>
-                        <div class="text-9xl font-serif text-accent/5 select-none absolute -bottom-16 -right-4 rotate-180">“</div>
                       </div>
                     </div>
                   </div>
