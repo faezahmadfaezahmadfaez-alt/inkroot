@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS public.notifications (
     type TEXT NOT NULL,
     content TEXT NOT NULL,
     link TEXT,
-    read BOOLEAN DEFAULT false,
+    is_read BOOLEAN DEFAULT false,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
@@ -105,3 +105,9 @@ CREATE OR REPLACE POLICY "Authenticated users can toggle follows" ON public.foll
 -- ALTER TABLE public.works ADD COLUMN IF NOT EXISTS read_next_until TIMESTAMP WITH TIME ZONE;
 -- ALTER TABLE public.works ADD COLUMN IF NOT EXISTS cta_link TEXT;
 -- ALTER TABLE public.works ADD COLUMN IF NOT EXISTS cta_text TEXT;
+
+-- 7. Enable Real-time for these tables
+-- Run these individually if the publication already exists
+-- ALTER PUBLICATION supabase_realtime ADD TABLE public.support_tickets;
+-- ALTER PUBLICATION supabase_realtime ADD TABLE public.support_messages;
+-- ALTER PUBLICATION supabase_realtime ADD TABLE public.notifications;

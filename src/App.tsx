@@ -61,8 +61,10 @@ export default function App() {
 }
 
 function NavItem({ icon, label, active = false }: { icon: React.ReactNode; label: string; active?: boolean }) {
+  const hash = label === "Home" ? "#/" : `#/${label.toLowerCase()}`;
   return (
     <button 
+      onClick={() => window.location.hash = hash}
       className={`flex items-center gap-3 px-4 py-3 rounded-md transition-colors text-left w-full
         ${active 
           ? 'bg-accent/10 text-accent font-medium' 

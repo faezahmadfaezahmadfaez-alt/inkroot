@@ -237,14 +237,20 @@
       }
     </style>
   </head>
-  <body class="flex h-screen overflow-hidden">
+  <body class="flex h-screen overflow-hidden bg-bg text-text">
+    <!-- Sidebar Backdrop (Mobile) -->
+    <div id="sidebar-backdrop" class="fixed inset-0 bg-black/50 z-30 hidden transition-opacity duration-300"></div>
+
     <!-- Book Spine Sidebar -->
     <aside
       id="sidebar"
-      class="hidden md:flex w-[240px] bg-surface border-r border-border flex-col h-full shrink-0 transition-colors duration-300 absolute md:relative z-40"
+      class="fixed md:relative z-40 w-[260px] bg-surface border-r border-border flex flex-col h-full shrink-0 transition-all duration-300 -translate-x-full md:translate-x-0 shadow-2xl md:shadow-none"
     >
-      <div class="p-6 border-b border-border">
+      <div class="p-6 border-b border-border flex items-center justify-between">
         <h1 class="text-3xl font-serif font-bold text-accent">Inkroot</h1>
+        <button id="sidebar-close" class="md:hidden p-1 text-text/40 hover:text-accent transition-colors">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+        </button>
       </div>
 
       <nav class="flex-1 p-4 flex flex-col gap-2 overflow-y-auto">
@@ -308,6 +314,18 @@
           class="block px-4 py-2 rounded hover:bg-bg transition-colors"
           >Rules & Regulations</a
         >
+        <a
+          href="#/support"
+          class="block px-4 py-2 rounded hover:bg-bg transition-colors font-medium text-accent"
+          >Support Chat</a
+        >
+        <a
+          href="#/notifications"
+          class="flex items-center justify-between px-4 py-2 rounded hover:bg-bg transition-colors font-medium text-accent2"
+        >
+          <span>Notifications</span>
+          <span id="notif-bubble" class="hidden bg-red-500 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full min-w-[18px] text-center">0</span>
+        </a>
       </nav>
 
       <div class="p-4 border-t border-border flex flex-col gap-3">
@@ -330,11 +348,16 @@
     </aside>
 
     <!-- Main Content Area -->
-    <main class="flex-1 h-full overflow-y-auto relative">
-      <button id="sidebar-toggle" class="md:hidden p-4 text-text">
-        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16m-7 6h7"></path></svg>
-      </button>
-      <div id="app-content" class="w-full h-full"></div>
+    <main class="flex-1 h-full overflow-y-auto relative flex flex-col">
+      <!-- Top Bar for Mobile/Desktop Toggle -->
+      <header class="sticky top-0 z-20 bg-bg/80 backdrop-blur-md border-b border-border/50 flex items-center px-4 py-2">
+        <button id="sidebar-toggle" class="p-2 text-text/60 hover:text-accent transition-colors rounded-lg hover:bg-surface">
+          <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16m-7 6h7"></path></svg>
+        </button>
+        <div class="ml-4 md:hidden font-serif font-bold text-accent text-xl">Inkroot</div>
+      </header>
+      
+      <div id="app-content" class="flex-1 w-full"></div>
     </main>
 
     <!-- Toast Container -->
@@ -460,17 +483,162 @@
         }
       });
 
+      // 11. Notification System
+      window.updateNotifBubble = async () => {
+        const { data: { user } } = await window.sb.auth.getUser();
+        if (!user) return;
+
+        const { count, error } = await window.sb
+          .from("notifications")
+          .select("*", { count: 'exact', head: true })
+          .eq("user_id", user.id)
+          .eq("is_read", false);
+
+        const bubble = document.getElementById("notif-bubble");
+        if (bubble) {
+          if (count > 0) {
+            bubble.textContent = count > 99 ? "99+" : count;
+            bubble.classList.remove("hidden");
+          } else {
+            bubble.classList.add("hidden");
+          }
+        }
+      };
+
+      // Real-time notifications
+      let notifChannel = null;
+      window.sb.auth.onAuthStateChange((event, session) => {
+        if (session) {
+          window.updateNotifBubble();
+          
+          // If already subscribed to this user's notifications, skip
+          if (notifChannel && notifChannel.topic === `realtime:notifs-${session.user.id}`) return;
+          
+          // Cleanup old channel if user changed
+          if (notifChannel) {
+            window.sb.removeChannel(notifChannel);
+          }
+
+          // Subscribe to notifications
+          notifChannel = window.sb
+            .channel(`notifs-${session.user.id}`)
+            .on('postgres_changes', { 
+              event: 'INSERT', 
+              schema: 'public', 
+              table: 'notifications', 
+              filter: `user_id=eq.${session.user.id}` 
+            }, (payload) => {
+              window.updateNotifBubble();
+              window.showToast(payload.new.content || "New notification!", "info");
+            })
+            .subscribe();
+        } else {
+          if (notifChannel) {
+            window.sb.removeChannel(notifChannel);
+            notifChannel = null;
+          }
+        }
+      });
+
+      window.renderNotifications = async () => {
+        const appContent = document.getElementById("app-content");
+        const { data: { user } } = await window.sb.auth.getUser();
+
+        if (!user) {
+          appContent.innerHTML = `<div class="p-8 text-center">Please <a href="#/profile" class="text-accent underline">sign in</a> to view notifications.</div>`;
+          return;
+        }
+
+        appContent.innerHTML = `
+          <div class="max-w-3xl mx-auto p-4 md:p-8">
+            <header class="mb-8 flex justify-between items-center">
+              <h1 class="text-4xl font-serif font-bold text-accent">Notifications</h1>
+              <button id="mark-all-read" class="text-sm text-accent hover:underline">Mark all as read</button>
+            </header>
+            <div id="notif-list" class="space-y-4">
+              <div class="text-center py-12 animate-pulse text-text/40 italic">Loading your notifications...</div>
+            </div>
+          </div>
+        `;
+
+        const fetchNotifs = async () => {
+          const { data: notifs, error } = await window.sb
+            .from("notifications")
+            .select("*")
+            .eq("user_id", user.id)
+            .order("created_at", { ascending: false })
+            .limit(50);
+
+          const list = document.getElementById("notif-list");
+          if (error) {
+            list.innerHTML = `<div class="text-center text-red-500 py-8">Failed to load notifications.</div>`;
+            return;
+          }
+
+          if (!notifs || notifs.length === 0) {
+            list.innerHTML = `<div class="text-center text-text/40 py-12 italic">No notifications yet.</div>`;
+            return;
+          }
+
+          list.innerHTML = notifs.map(n => `
+            <div class="p-4 rounded-xl border ${n.is_read ? 'bg-surface/50 border-border/50' : 'bg-surface border-accent/30 shadow-sm'} transition-all hover:shadow-md">
+              <div class="flex gap-4 items-start">
+                <div class="w-10 h-10 rounded-full bg-accent/10 flex items-center justify-center text-xl shrink-0">
+                  ${n.type === 'like' ? '❤️' : n.type === 'comment' ? '💬' : n.type === 'follow' ? '👤' : n.type === 'support' ? '🎧' : '✨'}
+                </div>
+                <div class="flex-1 space-y-1">
+                  <p class="text-text leading-relaxed ${n.is_read ? '' : 'font-medium'}">${n.content}</p>
+                  <div class="flex justify-between items-center">
+                    <span class="text-[10px] text-text/40 uppercase tracking-widest">${new Date(n.created_at).toLocaleString()}</span>
+                    ${n.link ? `<a href="${n.link}" class="text-xs text-accent font-bold hover:underline">View</a>` : ''}
+                  </div>
+                </div>
+              </div>
+            </div>
+          `).join("");
+        };
+
+        fetchNotifs();
+
+        document.getElementById("mark-all-read").onclick = async () => {
+          const { error } = await window.sb
+            .from("notifications")
+            .update({ is_read: true })
+            .eq("user_id", user.id)
+            .eq("is_read", false);
+
+          if (!error) {
+            window.updateNotifBubble();
+            fetchNotifs();
+          }
+        };
+      };
+
       // 5. Minimal Hash Router
-      window.lastHash = "#/";
+      window.lastHash = sessionStorage.getItem("inkroot-last-route") || "#/";
+      
+      // If the URL has no hash, restore it from sessionStorage
+      if (!window.location.hash && window.lastHash !== "#/") {
+        console.log(`[Router] Restoring hash from storage: ${window.lastHash}`);
+        window.location.hash = window.lastHash;
+      }
+      
       window.loadRoute = () => {
-        const hash = window.location.hash || "#/";
+        const hash = window.location.hash || window.lastHash || "#/";
+        
         console.log(`[Router] Navigated to: ${hash}`);
+        sessionStorage.setItem("inkroot-last-route", hash);
 
         // Hide sidebar on mobile after navigation
         if (window.innerWidth < 768) {
           const sidebar = document.getElementById('sidebar');
-          sidebar.classList.add('hidden');
-          sidebar.classList.remove('flex');
+          const backdrop = document.getElementById('sidebar-backdrop');
+          if (sidebar) {
+            sidebar.classList.add('-translate-x-full');
+          }
+          if (backdrop) {
+            backdrop.classList.add('hidden');
+          }
         }
 
         // Clear previous content
@@ -490,11 +658,29 @@
       };
 
       // Sidebar Toggle Logic
-      document.getElementById('sidebar-toggle').addEventListener('click', () => {
-        const sidebar = document.getElementById('sidebar');
-        sidebar.classList.toggle('hidden');
-        sidebar.classList.toggle('flex');
-      });
+      const sidebar = document.getElementById('sidebar');
+      const backdrop = document.getElementById('sidebar-backdrop');
+      const toggleBtn = document.getElementById('sidebar-toggle');
+      const closeBtn = document.getElementById('sidebar-close');
+
+      const toggleSidebar = () => {
+        const isMobile = window.innerWidth < 768;
+        if (isMobile) {
+          sidebar.classList.toggle('-translate-x-full');
+          backdrop.classList.toggle('hidden');
+        } else {
+          // Desktop toggle: hide completely or show
+          if (sidebar.classList.contains('md:hidden')) {
+            sidebar.classList.remove('md:hidden');
+          } else {
+            sidebar.classList.add('md:hidden');
+          }
+        }
+      };
+
+      toggleBtn.addEventListener('click', toggleSidebar);
+      if (closeBtn) closeBtn.addEventListener('click', toggleSidebar);
+      if (backdrop) backdrop.addEventListener('click', toggleSidebar);
 
       window.addEventListener("hashchange", (e) => {
         if (e.oldURL) {
@@ -1190,22 +1376,51 @@
           if (isOwnProfile && showcaseModal) {
             const openModal = (work = null) => {
               showcaseModal.classList.remove("hidden");
+              sessionStorage.setItem("inkroot-showcase-modal-open", "true");
               document.getElementById("showcase-modal-title").textContent = work ? "Edit Showcase Item" : "Add Showcase Item";
               document.getElementById("showcase-id").value = work ? work.id : "";
-              document.getElementById("showcase-title").value = work ? work.title : "";
-              document.getElementById("showcase-cover-url").value = work ? work.cover_url : "";
-              document.getElementById("showcase-purchase-url").value = work ? work.purchase_url : "";
-              document.getElementById("showcase-content").value = work ? work.content : "";
+              
+              if (work) {
+                document.getElementById("showcase-title").value = work.title;
+                document.getElementById("showcase-cover-url").value = work.cover_url || "";
+                document.getElementById("showcase-purchase-url").value = work.purchase_url || "";
+                document.getElementById("showcase-content").value = work.content || "";
+              } else {
+                // Restore from localStorage if adding new
+                document.getElementById("showcase-title").value = localStorage.getItem("inkroot-showcase-title") || "";
+                document.getElementById("showcase-cover-url").value = localStorage.getItem("inkroot-showcase-cover-url") || "";
+                document.getElementById("showcase-purchase-url").value = localStorage.getItem("inkroot-showcase-purchase-url") || "";
+                document.getElementById("showcase-content").value = localStorage.getItem("inkroot-showcase-content") || "";
+              }
             };
 
             const closeModal = () => {
               showcaseModal.classList.add("hidden");
+              sessionStorage.removeItem("inkroot-showcase-modal-open");
               showcaseForm.reset();
+              // Clear localStorage
+              localStorage.removeItem("inkroot-showcase-title");
+              localStorage.removeItem("inkroot-showcase-cover-url");
+              localStorage.removeItem("inkroot-showcase-purchase-url");
+              localStorage.removeItem("inkroot-showcase-content");
             };
+
+            // Save to localStorage on input
+            showcaseForm.addEventListener("input", () => {
+              localStorage.setItem("inkroot-showcase-title", document.getElementById("showcase-title").value);
+              localStorage.setItem("inkroot-showcase-cover-url", document.getElementById("showcase-cover-url").value);
+              localStorage.setItem("inkroot-showcase-purchase-url", document.getElementById("showcase-purchase-url").value);
+              localStorage.setItem("inkroot-showcase-content", document.getElementById("showcase-content").value);
+            });
 
             if (addShowcaseBtn) addShowcaseBtn.onclick = () => openModal();
             if (closeShowcaseModal) closeShowcaseModal.onclick = closeModal;
             if (cancelShowcaseBtn) cancelShowcaseBtn.onclick = closeModal;
+
+            // Check if modal should be open on load
+            if (sessionStorage.getItem("inkroot-showcase-modal-open") === "true") {
+              openModal();
+            }
 
             saveShowcaseBtn.onclick = async () => {
               const id = document.getElementById("showcase-id").value;
@@ -1235,6 +1450,13 @@
                 };
 
                 await window.publishWork(formData, id || null);
+                
+                // Clear localStorage
+                localStorage.removeItem("inkroot-showcase-title");
+                localStorage.removeItem("inkroot-showcase-cover-url");
+                localStorage.removeItem("inkroot-showcase-purchase-url");
+                localStorage.removeItem("inkroot-showcase-content");
+
                 window.showToast("Showcase item saved!", "success");
                 closeModal();
                 window.renderProfile(user.username); // Refresh
@@ -1415,7 +1637,7 @@
       // 4. Wire the router
       const originalLoadRoute = window.loadRoute;
       window.loadRoute = () => {
-        const hash = window.location.hash || "#/";
+        const hash = window.location.hash || window.lastHash || "#/";
         console.log(`[Router] Navigated to: ${hash}`);
 
         if (hash.startsWith("#/profile")) {
@@ -1455,7 +1677,30 @@
               </div>
               <div class="relative">
                 <div class="absolute inset-0 bg-accent/20 rounded-2xl transform rotate-3"></div>
-                <img src="${window.location.origin}/about-faez.jpg" alt="Faez Ahmad" class="relative rounded-2xl shadow-2xl w-full object-cover aspect-[3/4]">
+                <img src="/about-faez.jpg" alt="Faez Ahmad" class="relative rounded-2xl shadow-2xl w-full object-cover aspect-[3/4]" referrerPolicy="no-referrer">
+              </div>
+            </div>
+
+            <div class="mt-16 pt-16 border-t border-border">
+              <h3 class="text-3xl font-serif font-bold mb-8 text-center">Published Work</h3>
+              <div class="bg-surface border border-border rounded-2xl p-6 md:p-8 shadow-sm flex flex-col md:flex-row gap-8 items-center max-w-3xl mx-auto group hover:shadow-md transition-shadow">
+                <div class="w-64 shrink-0 shadow-xl rounded-lg overflow-hidden border border-border transform group-hover:scale-105 transition-transform duration-500">
+                  <img src="https://i0.wp.com/decipherbookstore.com/wp-content/uploads/2026/01/We-Were-Beautiful-When-We-Died-by-Faeez-Ahmed.png?fit=1500%2C1150&ssl=1" alt="We Were Beautiful When We Died" class="w-full h-full object-cover" referrerPolicy="no-referrer" onerror="this.src='https://picsum.photos/seed/book/400/600'">
+                </div>
+                <div class="flex-1 space-y-4 text-center md:text-left">
+                  <div class="inline-block px-3 py-1 bg-accent/10 text-accent rounded-full text-xs font-bold uppercase tracking-widest mb-2">Featured Novel</div>
+                  <h4 class="text-3xl font-serif font-bold text-text">We Were Beautiful When We Died</h4>
+                  <p class="text-sm text-text/60 italic">Published by Decipher Bookstore</p>
+                  <p class="text-text/80 leading-relaxed italic">
+                    "They tried to bury a monster. They didn’t expect it to be beautiful when it died."
+                  </p>
+                  <p class="text-sm text-text/70">
+                    A haunting exploration of memory, loss, and the hidden beauty in the things we leave behind.
+                  </p>
+                  <div class="pt-4">
+                    <a href="https://decipherbookstore.com/product/we-were-beautiful-when-we-died-by-faeez-ahmed/" target="_blank" class="inline-block px-8 py-3 bg-accent text-bg rounded-full font-bold hover:opacity-90 transition-all hover:shadow-lg">Get Your Copy</a>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -2153,9 +2398,9 @@
         <div class="max-w-4xl mx-auto p-4 md:p-8">
           <div class="bg-surface border border-border shadow-xl rounded-lg overflow-hidden">
             <!-- Toolbar -->
-            <div class="bg-bg/50 border-b border-border p-4 flex flex-wrap gap-4 items-center justify-between sticky top-0 z-10">
-              <div class="flex flex-wrap gap-4 items-center">
-                <select id="write-genre" class="bg-surface border border-border rounded px-3 py-1.5 text-sm focus:outline-none focus:border-accent">
+            <div class="bg-bg/50 border-b border-border p-3 md:p-4 flex flex-wrap gap-2 md:gap-4 items-center justify-between sticky top-0 z-10">
+              <div class="flex flex-wrap gap-2 md:gap-4 items-center w-full md:w-auto">
+                <select id="write-genre" class="flex-1 md:flex-none bg-surface border border-border rounded px-3 py-1.5 text-xs md:text-sm focus:outline-none focus:border-accent">
                   <option value="" disabled ${!existingWork?.genre ? 'selected' : ''}>Select Genre</option>
                   <option value="Fiction" ${existingWork?.genre === 'Fiction' ? 'selected' : ''}>Fiction</option>
                   <option value="Non-Fiction" ${existingWork?.genre === 'Non-Fiction' ? 'selected' : ''}>Non-Fiction</option>
@@ -2165,27 +2410,25 @@
                   <option value="Memoir" ${existingWork?.genre === 'Memoir' ? 'selected' : ''}>Memoir</option>
                 </select>
                 
-                <select id="write-type" class="bg-surface border border-border rounded px-3 py-1.5 text-sm focus:outline-none focus:border-accent">
+                <select id="write-type" class="flex-1 md:flex-none bg-surface border border-border rounded px-3 py-1.5 text-xs md:text-sm focus:outline-none focus:border-accent">
                   <option value="standalone" ${existingWork?.type === 'standalone' ? 'selected' : ''}>Standalone Piece</option>
                   <option value="chapter" ${existingWork?.type === 'chapter' ? 'selected' : ''}>Chapter in Series</option>
                 </select>
                 
-                <select id="write-series" class="${existingWork?.type === 'chapter' ? '' : 'hidden'} bg-surface border border-border rounded px-3 py-1.5 text-sm focus:outline-none focus:border-accent">
+                <select id="write-series" class="${existingWork?.type === 'chapter' ? '' : 'hidden'} flex-1 md:flex-none bg-surface border border-border rounded px-3 py-1.5 text-xs md:text-sm focus:outline-none focus:border-accent">
                   <option value="" disabled ${!existingWork?.series_id ? 'selected' : ''}>Select Series</option>
                   ${(seriesData || []).map((s) => `<option value="${s.id}" ${existingWork?.series_id === s.id ? 'selected' : ''}>${s.title}</option>`).join("")}
                 </select>
-
-                <select id="write-feedback" class="bg-surface border border-border rounded px-3 py-1.5 text-sm focus:outline-none focus:border-accent">
-                  <option value="standard" ${existingWork?.feedback_mode === 'standard' ? 'selected' : ''}>Standard Feedback</option>
-                  <option value="gentle" ${existingWork?.feedback_mode === 'gentle' ? 'selected' : ''}>Gentle Feedback</option>
-                  <option value="harsh" ${existingWork?.feedback_mode === 'harsh' ? 'selected' : ''}>Harsh Critique</option>
-                </select>
               </div>
-              
-              <div class="flex items-center gap-3">
-                <span id="word-count" class="text-sm text-text/50 font-mono">${existingWork?.word_count || 0} words</span>
-                <button id="btn-save-draft" class="px-4 py-1.5 border border-border rounded text-sm font-medium hover:bg-black/5 transition-colors">Save Draft</button>
-                <button id="btn-publish" class="px-4 py-1.5 bg-accent text-bg rounded text-sm font-medium hover:opacity-90 transition-opacity">Publish</button>
+
+              <div class="flex items-center gap-2 md:gap-4 w-full md:w-auto justify-between md:justify-end">
+                <div id="word-count" class="text-xs text-text/50 font-mono">${existingWork?.word_count || 0} words</div>
+                <div class="flex gap-2">
+                  <button id="btn-save-draft" class="px-3 py-1.5 border border-border rounded text-xs md:text-sm hover:bg-bg transition-colors">Save Draft</button>
+                  <button id="btn-publish" class="px-4 py-1.5 bg-accent text-bg rounded font-medium text-xs md:text-sm hover:opacity-90 transition-opacity">
+                    ${existingWork ? 'Update' : 'Publish'}
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -2224,12 +2467,70 @@
           }
         });
 
-        // Word count
-        contentArea.addEventListener("input", () => {
+        // Word count and draft saving
+        const saveDraft = () => {
+          if (existingWork) {
+            // For existing works, save with ID to avoid collisions
+            localStorage.setItem(`inkroot-draft-content-${existingWork.id}`, contentArea.innerHTML);
+            localStorage.setItem(`inkroot-draft-title-${existingWork.id}`, document.getElementById("write-title").value);
+            localStorage.setItem(`inkroot-draft-genre-${existingWork.id}`, document.getElementById("write-genre").value);
+            localStorage.setItem(`inkroot-draft-type-${existingWork.id}`, document.getElementById("write-type").value);
+            localStorage.setItem(`inkroot-draft-series-${existingWork.id}`, document.getElementById("write-series").value);
+            localStorage.setItem(`inkroot-draft-feedback-${existingWork.id}`, document.getElementById("write-feedback").value);
+          } else {
+            // For new works
+            localStorage.setItem("inkroot-draft-content", contentArea.innerHTML);
+            localStorage.setItem("inkroot-draft-title", document.getElementById("write-title").value);
+            localStorage.setItem("inkroot-draft-genre", document.getElementById("write-genre").value);
+            localStorage.setItem("inkroot-draft-type", document.getElementById("write-type").value);
+            localStorage.setItem("inkroot-draft-series", document.getElementById("write-series").value);
+            localStorage.setItem("inkroot-draft-feedback", document.getElementById("write-feedback").value);
+          }
+        };
+
+        const updateWordCount = () => {
           const text = contentArea.innerText || "";
           const words = (text.match(/[^\s]+/g) || []).length;
           wordCountEl.textContent = `${words} words`;
+        };
+
+        contentArea.addEventListener("input", () => {
+          updateWordCount();
+          saveDraft();
         });
+
+        document.getElementById("write-title").addEventListener("input", saveDraft);
+        document.getElementById("write-genre").addEventListener("change", saveDraft);
+        document.getElementById("write-type").addEventListener("change", saveDraft);
+        document.getElementById("write-series").addEventListener("change", saveDraft);
+        document.getElementById("write-feedback").addEventListener("change", saveDraft);
+
+        // Load draft if exists
+        const loadDraft = () => {
+          const prefix = existingWork ? `-${existingWork.id}` : "";
+          const savedContent = localStorage.getItem(`inkroot-draft-content${prefix}`);
+          const savedTitle = localStorage.getItem(`inkroot-draft-title${prefix}`);
+          const savedGenre = localStorage.getItem(`inkroot-draft-genre${prefix}`);
+          const savedType = localStorage.getItem(`inkroot-draft-type${prefix}`);
+          const savedSeries = localStorage.getItem(`inkroot-draft-series${prefix}`);
+          const savedFeedback = localStorage.getItem(`inkroot-draft-feedback${prefix}`);
+
+          if (savedContent || savedTitle || savedGenre || savedType || savedSeries || savedFeedback) {
+            if (savedContent && savedContent !== "<p><br></p>") contentArea.innerHTML = savedContent;
+            if (savedTitle) document.getElementById("write-title").value = savedTitle;
+            if (savedGenre) document.getElementById("write-genre").value = savedGenre;
+            if (savedType) {
+              document.getElementById("write-type").value = savedType;
+              if (savedType === "chapter") seriesSelect.classList.remove("hidden");
+            }
+            if (savedSeries) document.getElementById("write-series").value = savedSeries;
+            if (savedFeedback) document.getElementById("write-feedback").value = savedFeedback;
+            
+            updateWordCount();
+          }
+        };
+
+        loadDraft();
 
         const handleSave = async (status) => {
           const title = document.getElementById("write-title").value.trim();
@@ -2248,8 +2549,17 @@
           if (workType === "chapter" && !seriesId)
             return window.showToast(
               "Please select a series for this chapter",
-              "error",
+              "error"
             );
+          
+          // Clear draft on save
+          const prefix = workId ? `-${workId}` : "";
+          localStorage.removeItem(`inkroot-draft-content${prefix}`);
+          localStorage.removeItem(`inkroot-draft-title${prefix}`);
+          localStorage.removeItem(`inkroot-draft-genre${prefix}`);
+          localStorage.removeItem(`inkroot-draft-type${prefix}`);
+          localStorage.removeItem(`inkroot-draft-series${prefix}`);
+          localStorage.removeItem(`inkroot-draft-feedback${prefix}`);
 
           const formData = {
             title,
@@ -2594,12 +2904,12 @@
                   const { error: insError } = await window.sb.from("likes").insert({ work_id: workId, user_id: currentUser.id });
                   if (insError) throw insError;
                   
-                  if (work.type === 'spark') {
-                    // Notify author (non-blocking)
+                  // Notify author (non-blocking)
+                  if (work.author_id !== currentUser.id) {
                     window.sb.from("notifications").insert({
                       user_id: work.author_id,
                       type: "like",
-                      content: `${currentUser.user_metadata?.display_name || currentUser.email} liked your Spark entry!`,
+                      content: `${currentUser.user_metadata?.display_name || currentUser.email} liked your work: "${work.title}"`,
                       link: `#/work/${workId}`
                     }).then(({ error }) => { if (error) console.error("Notification error:", error); });
                   }
@@ -2829,7 +3139,7 @@
                   window.sb.from("notifications").insert({
                     user_id: work.author_id,
                     type: "comment",
-                    content: `${currentUser.user_metadata?.display_name || currentUser.email} commented on your work!`,
+                    content: `${currentUser.user_metadata?.display_name || currentUser.email} commented on "${work.title}"`,
                     link: `#/work/${workId}`
                   }).then(({ error }) => { if (error) console.error("Notification error:", error); });
                 }
@@ -2899,7 +3209,7 @@
       // 5. Update Router
       const prevLoadRoute2 = window.loadRoute;
       window.loadRoute = () => {
-        const hash = window.location.hash || "#/";
+        const hash = window.location.hash || window.lastHash || "#/";
         if (hash === "#/") {
           window.renderHome();
         } else if (hash === "#/feed" || hash === "#/discover") {
@@ -3566,7 +3876,7 @@
       // 3. Update Router
       const prevLoadRoute3 = window.loadRoute;
       window.loadRoute = () => {
-        const hash = window.location.hash || "#/";
+        const hash = window.location.hash || window.lastHash || "#/";
         if (hash === "#/desk") {
           window.renderSprintDesk();
         } else {
@@ -4080,7 +4390,7 @@
       // 3. Update Router
       const prevLoadRoute4 = window.loadRoute;
       window.loadRoute = () => {
-        const hash = window.location.hash || "#/";
+        const hash = window.location.hash || window.lastHash || "#/";
         if (hash === "#/map") {
           window.renderMap();
         } else if (hash === "#/events") {
@@ -4453,7 +4763,7 @@
       // Update Router
       const prevLoadRouteSpark = window.loadRoute;
       window.loadRoute = () => {
-        const hash = window.location.hash || "#/";
+        const hash = window.location.hash || window.lastHash || "#/";
         if (hash === "#/spark") {
           window.renderSpark();
         } else if (hash === "#/spark-board") {
@@ -5014,7 +5324,7 @@
       // Update Router
       const prevLoadRouteWallet = window.loadRoute;
       window.loadRoute = () => {
-        const hash = window.location.hash || "#/";
+        const hash = window.location.hash || window.lastHash || "#/";
         if (hash === "#/wallet") {
           window.renderWallet();
         } else {
@@ -5028,6 +5338,195 @@
 
     <!-- Admin Dashboard Module -->
     <script type="module">
+      // Support Chat Module
+      window.renderSupportChat = async () => {
+        const appContent = document.getElementById("app-content");
+        const user = (await window.sb.auth.getUser()).data.user;
+
+        if (!user) {
+          appContent.innerHTML = `<div class="p-8 text-center">Please <a href="#/profile" class="text-accent underline">sign in</a> to use support chat.</div>`;
+          return;
+        }
+
+        appContent.innerHTML = `
+          <div class="max-w-4xl mx-auto p-4 md:p-8 h-[calc(100vh-64px)] flex flex-col">
+            <header class="mb-6 flex justify-between items-center">
+              <div>
+                <h1 class="text-3xl font-serif font-bold text-accent">Support Chat</h1>
+                <p class="text-text/60">Have a concern or report? Chat with the admin here.</p>
+              </div>
+              <div id="ticket-status-badge"></div>
+            </header>
+
+            <div class="flex-1 bg-surface border border-border rounded-xl shadow-sm flex flex-col overflow-hidden">
+              <!-- Chat History -->
+              <div id="chat-history" class="flex-1 overflow-y-auto p-4 space-y-4 bg-bg/30">
+                <div class="text-center text-text/40 py-8">Loading chat history...</div>
+              </div>
+
+              <!-- Input Area -->
+              <div class="p-4 border-t border-border bg-surface">
+                <form id="chat-form" class="flex gap-2">
+                  <input type="text" id="chat-input" placeholder="Type your message..." class="flex-1 p-3 bg-bg border border-border rounded-lg focus:outline-none focus:border-accent" required>
+                  <button type="submit" class="px-6 py-3 bg-accent text-bg rounded-lg font-bold hover:opacity-90 transition-opacity">Send</button>
+                </form>
+              </div>
+            </div>
+          </div>
+        `;
+
+        const chatHistory = document.getElementById("chat-history");
+        const chatForm = document.getElementById("chat-form");
+        const chatInput = document.getElementById("chat-input");
+        const statusBadge = document.getElementById("ticket-status-badge");
+
+        // Get or Create Ticket
+        let { data: ticket } = await window.sb.from("support_tickets").select("*").eq("user_id", user.id).single();
+        
+        if (!ticket) {
+          const { data: newTicket, error: createError } = await window.sb.from("support_tickets").insert({
+            user_id: user.id,
+            status: "pending"
+          }).select().single();
+          
+          if (createError) {
+            chatHistory.innerHTML = `<div class="text-center text-red-500 p-8">Failed to initialize support ticket. Please ensure 'support_tickets' table exists.</div>`;
+            return;
+          }
+          ticket = newTicket;
+        }
+
+        const updateStatusBadge = (status) => {
+          const colors = {
+            pending: "bg-yellow-100 text-yellow-800 border-yellow-200",
+            resolved: "bg-green-100 text-green-800 border-green-200"
+          };
+          statusBadge.innerHTML = `<span class="px-3 py-1 rounded-full border text-xs font-bold uppercase tracking-wider ${colors[status] || colors.pending}">${status}</span>`;
+        };
+
+        updateStatusBadge(ticket.status);
+
+        const fetchMessages = async () => {
+          const { data: messages } = await window.sb
+            .from("support_messages")
+            .select("*")
+            .eq("ticket_id", ticket.id)
+            .order("created_at", { ascending: true });
+
+          if (messages) {
+            chatHistory.innerHTML = messages.map(msg => `
+              <div class="flex ${msg.sender_role === 'admin' ? 'justify-start' : 'justify-end'}">
+                <div class="max-w-[80%] p-3 rounded-2xl ${msg.sender_role === 'admin' ? 'bg-surface border border-border rounded-tl-none' : 'bg-accent text-bg rounded-tr-none'}">
+                  <div class="text-xs ${msg.sender_role === 'admin' ? 'text-text/40' : 'text-bg/60'} mb-1">${msg.sender_role === 'admin' ? 'Admin' : 'You'}</div>
+                  <div class="text-sm">${msg.message}</div>
+                  <div class="text-[10px] ${msg.sender_role === 'admin' ? 'text-text/30' : 'text-bg/40'} mt-1 text-right">${new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+                </div>
+              </div>
+            `).join("");
+            chatHistory.scrollTop = chatHistory.scrollHeight;
+          }
+        };
+
+        fetchMessages();
+
+        // Real-time subscription
+        const subscription = window.sb
+          .channel(`ticket-${ticket.id}`)
+          .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'support_messages', filter: `ticket_id=eq.${ticket.id}` }, () => {
+            fetchMessages();
+          })
+          .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'support_tickets', filter: `id=eq.${ticket.id}` }, (payload) => {
+            updateStatusBadge(payload.new.status);
+          })
+          .subscribe();
+
+        chatForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const msg = chatInput.value.trim();
+          if (!msg) return;
+
+          chatInput.value = "";
+          const { error } = await window.sb.from("support_messages").insert({
+            ticket_id: ticket.id,
+            user_id: user.id,
+            message: msg,
+            sender_role: "user"
+          });
+
+          if (error) {
+            window.showToast("Failed to send message.", "error");
+          } else {
+            // Notify Admin
+            const { data: adminUser } = await window.sb.from("users").select("id").eq("email", "onlyforfayez@gmail.com").single();
+            if (adminUser) {
+              await window.sb.from("notifications").insert({
+                user_id: adminUser.id,
+                type: "support",
+                content: `New support message from ${user.user_metadata?.display_name || user.email}`,
+                link: "#/admin"
+              });
+            }
+
+            // Also update ticket status to pending if it was resolved
+            if (ticket.status === "resolved") {
+              await window.sb.from("support_tickets").update({ status: "pending" }).eq("id", ticket.id);
+            }
+          }
+        };
+
+        // Cleanup subscription on route change
+        const checkRouteChange = () => {
+          if (window.location.hash !== "#/support") {
+            subscription.unsubscribe();
+            window.removeEventListener("hashchange", checkRouteChange);
+          }
+        };
+        window.addEventListener("hashchange", checkRouteChange);
+      };
+
+      // Admin Support Section
+      const renderAdminSupport = async () => {
+        const { data: tickets } = await window.sb
+          .from("support_tickets")
+          .select("*, user:user_id(username, display_name)")
+          .order("updated_at", { ascending: false });
+
+        return `
+          <section class="space-y-6">
+            <div class="flex items-center justify-between">
+              <h2 class="text-2xl font-serif font-bold">Support Tickets</h2>
+              <div class="text-sm text-text/60">${tickets?.length || 0} active tickets</div>
+            </div>
+
+            <div class="grid md:grid-cols-3 gap-6 h-[600px]">
+              <!-- Ticket List -->
+              <div class="bg-surface border border-border rounded-lg overflow-hidden flex flex-col">
+                <div class="p-4 border-b border-border font-bold bg-bg/30">Active Tickets</div>
+                <div class="flex-1 overflow-y-auto" id="admin-ticket-list">
+                  ${(tickets || []).map(t => `
+                    <button class="w-full p-4 border-b border-border text-left hover:bg-bg transition-colors btn-select-ticket" data-id="${t.id}">
+                      <div class="flex justify-between items-start mb-1">
+                        <span class="font-bold text-sm">${t.user?.display_name || t.user?.username || 'Unknown User'}</span>
+                        <span class="text-[10px] px-2 py-0.5 rounded-full border ${t.status === 'pending' ? 'bg-yellow-100 text-yellow-800 border-yellow-200' : 'bg-green-100 text-green-800 border-green-200'} uppercase font-bold">${t.status}</span>
+                      </div>
+                      <div class="text-xs text-text/60 truncate">User ID: ${t.user_id.slice(0, 8)}...</div>
+                      <div class="text-[10px] text-text/40 mt-2">${new Date(t.created_at).toLocaleDateString()}</div>
+                    </button>
+                  `).join("")}
+                </div>
+              </div>
+
+              <!-- Chat Window -->
+              <div class="md:col-span-2 bg-surface border border-border rounded-lg flex flex-col overflow-hidden" id="admin-chat-container">
+                <div class="flex-1 flex items-center justify-center text-text/40 italic">
+                  Select a ticket to start chatting
+                </div>
+              </div>
+            </div>
+          </section>
+        `;
+      };
+
       window.renderAdmin = async () => {
         const appContent = document.getElementById("app-content");
         appContent.innerHTML = `<div class="p-8 text-center"><div class="animate-pulse text-accent">Loading Admin Dashboard...</div></div>`;
@@ -5179,6 +5678,9 @@
               </div>
             </div>
 
+            <!-- Support Chat Moderation -->
+            ${await renderAdminSupport()}
+
             <!-- Payment Requests Moderation -->
             <section>
               <div class="flex items-center justify-between mb-6">
@@ -5306,8 +5808,8 @@
                 <h2 class="text-2xl font-serif font-bold">Spark Challenge Leaderboard</h2>
                 <div class="text-sm text-text/60">Review submissions and select winners</div>
               </div>
-              <div class="bg-surface border border-border rounded-lg overflow-hidden shadow-sm">
-                <table class="w-full text-left border-collapse">
+              <div class="bg-surface border border-border rounded-lg overflow-x-auto shadow-sm">
+                <table class="w-full text-left border-collapse min-w-[600px]">
                   <thead class="bg-bg/50 border-b border-border">
                     <tr>
                       <th class="p-4 font-medium">Work</th>
@@ -5385,6 +5887,7 @@
                       <tr>
                         <th class="p-3 font-medium">Date</th>
                         <th class="p-3 font-medium">Prompt</th>
+                        <th class="p-3 font-medium">Actions</th>
                       </tr>
                     </thead>
                     <tbody class="divide-y divide-border">
@@ -5394,11 +5897,14 @@
                         <tr>
                           <td class="p-3 whitespace-nowrap text-text/60">${s.active_date}</td>
                           <td class="p-3">${s.prompt_text}</td>
+                          <td class="p-3">
+                            <button class="btn-delete-spark px-3 py-1 bg-red-500 text-white rounded text-xs hover:opacity-90" data-id="${s.id}">Delete</button>
+                          </td>
                         </tr>
                       `,
                         )
                         .join("")}
-                      ${!(sparks || []).length ? `<tr><td colspan="2" class="p-3 text-center text-text/50">No sparks found.</td></tr>` : ""}
+                      ${!(sparks || []).length ? `<tr><td colspan="3" class="p-3 text-center text-text/50">No sparks found.</td></tr>` : ""}
                     </tbody>
                   </table>
                 </div>
@@ -5466,9 +5972,12 @@
                   ? '<span class="px-2 py-1 bg-accent text-bg text-[10px] font-bold rounded-full uppercase">🏆 Weekly Winner</span>' 
                   : '<span class="text-xs text-text/30 italic">Participant</span>'}
               </td>
-              <td class="p-4">
-                <button class="btn-toggle-winner px-4 py-2 ${work.is_winner ? 'bg-red-500 text-white' : 'bg-accent text-bg'} rounded-lg text-xs font-bold transition-all" data-id="${work.id}">
-                  ${work.is_winner ? 'Revoke Winner' : 'Select as Winner'}
+              <td class="p-4 flex gap-2">
+                <button class="btn-toggle-winner px-3 py-1.5 ${work.is_winner ? 'bg-red-500 text-white' : 'bg-accent text-bg'} rounded text-[10px] font-bold transition-all" data-id="${work.id}">
+                  ${work.is_winner ? 'Revoke' : 'Select Winner'}
+                </button>
+                <button class="btn-delete-work px-3 py-1.5 bg-red-500 text-white rounded text-[10px] font-bold hover:opacity-90 transition-all" data-id="${work.id}">
+                  Delete
                 </button>
               </td>
             </tr>
@@ -5633,6 +6142,42 @@
             }
           });
 
+        document.querySelectorAll(".btn-delete-spark").forEach((btn) => {
+          btn.onclick = async (e) => {
+            const id = e.target.dataset.id;
+            const modal = document.createElement("div");
+            modal.className = "fixed inset-0 bg-black/50 flex items-center justify-center z-[2000] p-4";
+            modal.innerHTML = `
+              <div class="bg-bg border border-border rounded-lg p-6 max-w-sm w-full shadow-xl">
+                <h3 class="text-xl font-serif font-bold mb-4">Delete Spark?</h3>
+                <p class="text-text/70 mb-6">Are you sure you want to delete this spark challenge?</p>
+                <div class="flex gap-4">
+                  <button id="confirm-cancel-spark-del" class="flex-1 py-2 border border-border rounded font-medium">Cancel</button>
+                  <button id="confirm-delete-spark" class="flex-1 py-2 bg-red-600 text-white rounded font-medium">Delete</button>
+                </div>
+              </div>
+            `;
+            document.body.appendChild(modal);
+            
+            document.getElementById("confirm-cancel-spark-del").onclick = () => modal.remove();
+            document.getElementById("confirm-delete-spark").onclick = async () => {
+              modal.remove();
+              e.target.disabled = true;
+              const { error } = await window.sb
+                .from("sparks")
+                .delete()
+                .eq("id", id);
+              if (error) {
+                window.showToast("Failed to delete spark.", "error");
+                e.target.disabled = false;
+              } else {
+                window.showToast("Spark deleted.", "success");
+                window.renderAdmin();
+              }
+            };
+          };
+        });
+
         document.querySelectorAll(".btn-approve-payment").forEach((btn) => {
           btn.onclick = async (e) => {
             const id = e.target.dataset.id;
@@ -5780,14 +6325,116 @@
             }
           };
         });
+
+        // Admin Support Chat Logic
+        document.querySelectorAll(".btn-select-ticket").forEach(btn => {
+          btn.onclick = async (e) => {
+            const ticketId = e.currentTarget.dataset.id;
+            const chatContainer = document.getElementById("admin-chat-container");
+            
+            chatContainer.innerHTML = `<div class="flex-1 flex items-center justify-center text-accent animate-pulse italic">Loading conversation...</div>`;
+            
+            const { data: ticket } = await window.sb.from("support_tickets").select("*, user:user_id(username, display_name)").eq("id", ticketId).single();
+            
+            chatContainer.innerHTML = `
+              <div class="p-4 border-b border-border bg-bg/30 flex justify-between items-center">
+                <div>
+                  <div class="font-bold">${ticket.user?.display_name || ticket.user?.username}</div>
+                  <div class="text-[10px] text-text/40">Ticket ID: ${ticket.id}</div>
+                </div>
+                <div class="flex gap-2">
+                  <select id="admin-ticket-status" class="text-xs bg-surface border border-border rounded px-2 py-1 focus:outline-none">
+                    <option value="pending" ${ticket.status === 'pending' ? 'selected' : ''}>Pending</option>
+                    <option value="resolved" ${ticket.status === 'resolved' ? 'selected' : ''}>Resolved</option>
+                  </select>
+                </div>
+              </div>
+              <div id="admin-chat-history" class="flex-1 overflow-y-auto p-4 space-y-4 bg-bg/10"></div>
+              <div class="p-4 border-t border-border">
+                <form id="admin-chat-form" class="flex gap-2">
+                  <input type="text" id="admin-chat-input" placeholder="Type reply..." class="flex-1 p-2 bg-bg border border-border rounded focus:outline-none focus:border-accent text-sm">
+                  <button type="submit" class="px-4 py-2 bg-accent text-bg rounded font-bold text-sm">Reply</button>
+                </form>
+              </div>
+            `;
+
+            const adminChatHistory = document.getElementById("admin-chat-history");
+            const adminChatForm = document.getElementById("admin-chat-form");
+            const adminChatInput = document.getElementById("admin-chat-input");
+            const statusSelect = document.getElementById("admin-ticket-status");
+
+            const fetchAdminMessages = async () => {
+              const { data: messages } = await window.sb
+                .from("support_messages")
+                .select("*")
+                .eq("ticket_id", ticketId)
+                .order("created_at", { ascending: true });
+
+              if (messages) {
+                adminChatHistory.innerHTML = messages.map(msg => `
+                  <div class="flex ${msg.sender_role === 'admin' ? 'justify-end' : 'justify-start'}">
+                    <div class="max-w-[85%] p-2 rounded-xl ${msg.sender_role === 'admin' ? 'bg-accent text-bg rounded-tr-none' : 'bg-surface border border-border rounded-tl-none'}">
+                      <div class="text-sm">${msg.message}</div>
+                      <div class="text-[9px] ${msg.sender_role === 'admin' ? 'text-bg/50' : 'text-text/30'} mt-1 text-right">${new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+                    </div>
+                  </div>
+                `).join("");
+                adminChatHistory.scrollTop = adminChatHistory.scrollHeight;
+              }
+            };
+
+            fetchAdminMessages();
+
+            // Status change logic
+            statusSelect.onchange = async (e) => {
+              const newStatus = e.target.value;
+              const { error } = await window.sb.from("support_tickets").update({ status: newStatus, updated_at: new Date() }).eq("id", ticketId);
+              if (error) window.showToast("Failed to update status", "error");
+              else window.showToast(`Ticket marked as ${newStatus}`, "success");
+            };
+
+            adminChatForm.onsubmit = async (e) => {
+              e.preventDefault();
+              const msg = adminChatInput.value.trim();
+              if (!msg) return;
+
+              adminChatInput.value = "";
+              const { error } = await window.sb.from("support_messages").insert({
+                ticket_id: ticketId,
+                user_id: ticket.user_id,
+                message: msg,
+                sender_role: "admin"
+              });
+
+              if (error) window.showToast("Failed to send reply", "error");
+              else {
+                // Notify User
+                await window.sb.from("notifications").insert({
+                  user_id: ticket.user_id,
+                  type: "support",
+                  content: "The admin has replied to your support ticket.",
+                  link: "#/support"
+                });
+
+                // Update ticket updated_at
+                await window.sb.from("support_tickets").update({ updated_at: new Date() }).eq("id", ticketId);
+                fetchAdminMessages();
+              }
+            };
+          };
+        });
       };
 
         // Update Router
         const prevLoadRoute5 = window.loadRoute;
         window.loadRoute = () => {
-          const hash = window.location.hash || "#/";
+          const hash = window.location.hash || window.lastHash || "#/";
           if (hash === "#/admin") {
             window.renderAdmin();
+          } else if (hash === "#/support") {
+            window.renderSupportChat();
+          } else if (hash === "#/notifications") {
+            window.renderNotifications();
           } else {
             prevLoadRoute5();
           }
