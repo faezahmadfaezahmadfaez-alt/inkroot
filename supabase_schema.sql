@@ -93,6 +93,7 @@ CREATE OR REPLACE POLICY "Authenticated users can toggle follows" ON public.foll
 -- ALTER TABLE public.users ADD COLUMN IF NOT EXISTS lighthouse_points INTEGER DEFAULT 0;
 -- ALTER TABLE public.users ADD COLUMN IF NOT EXISTS quills INTEGER DEFAULT 0;
 -- ALTER TABLE public.users ADD COLUMN IF NOT EXISTS ink_pens INTEGER DEFAULT 0;
+-- ALTER TABLE public.users ADD COLUMN IF NOT EXISTS last_active_at TIMESTAMP WITH TIME ZONE;
 
 -- 6. Add purchase_url, cover_url, is_boosted, and boosted_at to works
 -- ALTER TABLE public.works ADD COLUMN IF NOT EXISTS purchase_url TEXT;

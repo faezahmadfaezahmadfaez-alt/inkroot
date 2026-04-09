@@ -245,6 +245,7 @@
         white-space: nowrap;
       }
     </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.0.6/purify.min.js"></script>
   </head>
   <body class="flex h-screen overflow-hidden bg-bg text-text">
     <!-- Sidebar Backdrop (Mobile) -->
@@ -289,6 +290,13 @@
           >Events</a
         >
         <a
+          href="#/messages"
+          class="block px-4 py-2 rounded hover:bg-bg transition-colors flex justify-between items-center"
+          >
+          <span>Messages</span>
+          <span id="global-unread-badge" class="bg-accent text-bg text-[10px] font-bold px-2 py-0.5 rounded-full hidden">0</span>
+        </a>
+        <a
           href="#/wallet"
           class="block px-4 py-2 rounded hover:bg-bg transition-colors font-medium text-accent2"
           >Wallet</a
@@ -302,6 +310,11 @@
           href="#/spark-board"
           class="block px-4 py-2 rounded hover:bg-bg transition-colors font-medium text-accent2"
           >Spark Board</a
+        >
+        <a
+          href="#/marketplace"
+          class="block px-4 py-2 rounded hover:bg-bg transition-colors font-medium text-accent"
+          >Marketplace</a
         >
         <a
           href="#/admin"
@@ -369,6 +382,150 @@
     ></div>
 
     <!-- Application Logic -->
+    <script>
+      window.sanitize = (str) => {
+        if (!str) return "";
+        return typeof DOMPurify !== 'undefined' ? DOMPurify.sanitize(str) : str;
+      };
+
+      // Admin UI Helpers
+      window.isAdminUser = (user) => user?.role === 'admin';
+      
+      window.renderUserName = (user, extraClasses = "") => {
+        const name = window.sanitize(user?.display_name || user?.username || "Anonymous");
+        if (window.isAdminUser(user)) {
+          return `<span class="bg-gradient-to-r from-yellow-500 via-amber-500 to-yellow-600 bg-clip-text text-transparent font-bold ${extraClasses}">${name}</span> <span title="Founder" class="inline-block ml-1 text-yellow-500 drop-shadow-md">👑</span>`;
+        }
+        return `<span class="${extraClasses}">${name}</span>`;
+      };
+
+      window.renderAvatar = (user, extraClasses = "") => {
+        const src = user?.avatar_url || `https://api.dicebear.com/7.x/initials/svg?seed=${user?.username || 'user'}`;
+        const adminClasses = window.isAdminUser(user) ? "ring-2 ring-yellow-500 shadow-[0_0_10px_rgba(234,179,8,0.5)]" : "border border-border";
+        return `<img src="${src}" alt="Avatar" class="object-cover rounded-full ${adminClasses} ${extraClasses}" loading="lazy">`;
+      };
+
+      window.renderLighthousePoints = (user) => {
+        if (window.isAdminUser(user)) return `<span class="text-yellow-500 font-bold text-xl drop-shadow-sm">∞</span>`;
+        return user?.lighthouse_points || 0;
+      };
+
+      window.renderUserTier = (user) => {
+        if (window.isAdminUser(user)) return `<span class="text-yellow-600 font-bold tracking-widest uppercase">Founder</span>`;
+        const pts = user?.lighthouse_points || 0;
+        if (pts >= 700) return "Beacon";
+        if (pts >= 350) return "Illuminator";
+        if (pts >= 150) return "Lantern";
+        if (pts >= 50) return "Spark";
+        return "Novice";
+      };
+
+      // Admin Inline Moderation Actions
+      window.deleteWork = async (workId) => {
+        if (!confirm("Admin: Are you sure you want to delete this work?")) return;
+        try {
+          const { error } = await window.sb.from("works").delete().eq("id", workId);
+          if (error) throw error;
+          window.showToast("Work deleted successfully", "success");
+          window.loadRoute(); // Reload current view
+        } catch (e) {
+          window.showToast("Failed to delete work: " + e.message, "error");
+        }
+      };
+
+      window.banUser = async (userId) => {
+        if (!confirm("Admin: Are you sure you want to ban this user?")) return;
+        try {
+          const { error } = await window.sb.from("users").update({ is_banned: true }).eq("id", userId);
+          if (error) throw error;
+          window.showToast("User banned successfully", "success");
+          window.loadRoute();
+        } catch (e) {
+          window.showToast("Failed to ban user: " + e.message, "error");
+        }
+      };
+
+      // Global Image Fallback System
+      window.addEventListener('error', (e) => {
+        if (e.target.tagName === 'IMG') {
+          const isAvatar = e.target.classList.contains('avatar') || e.target.closest('.avatar-container');
+          const fallback = isAvatar 
+            ? `https://ui-avatars.com/api/?name=User&background=random`
+            : `https://picsum.photos/seed/${Math.random()}/800/600`;
+          
+          if (e.target.src !== fallback) {
+            e.target.src = fallback;
+          }
+          e.target.onerror = null; // Prevent infinite loop
+        }
+      }, true);
+
+      // Supabase Error Helper
+      window.handleError = (error, customMessage = "An unexpected error occurred") => {
+        console.error("Supabase Error:", error);
+        const message = error?.message || customMessage;
+        window.showToast(window.sanitize(message), "error");
+      };
+
+      // Global Unread Messages Badge
+      window.updateUnreadBadge = async () => {
+        const { data: sessionData } = await window.sb.auth.getSession();
+        const currentUser = sessionData?.session?.user;
+        if (!currentUser) return;
+
+        // Find conversations where user is participant
+        const { data: convs } = await window.sb
+          .from("conversations")
+          .select("id")
+          .or(`initiator_id.eq.${currentUser.id},receiver_id.eq.${currentUser.id}`);
+        
+        if (!convs || convs.length === 0) return;
+        const convIds = convs.map(c => c.id);
+
+        // Count unread messages not sent by current user
+        const { count } = await window.sb
+          .from("direct_messages")
+          .select("*", { count: "exact", head: true })
+          .in("conversation_id", convIds)
+          .eq("is_read", false)
+          .neq("sender_id", currentUser.id);
+
+        const badge = document.getElementById("global-unread-badge");
+        if (badge) {
+          if (count > 0) {
+            badge.textContent = count;
+            badge.classList.remove("hidden");
+          } else {
+            badge.classList.add("hidden");
+          }
+        }
+      };
+
+      // Set up global realtime listener for messages
+      let globalMessageSub = null;
+      window.setupGlobalMessageListener = async () => {
+        const { data: sessionData } = await window.sb.auth.getSession();
+        const currentUser = sessionData?.session?.user;
+        if (!currentUser) return;
+
+        if (globalMessageSub) globalMessageSub.unsubscribe();
+        
+        globalMessageSub = window.sb
+          .channel('global-messages')
+          .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'direct_messages' }, payload => {
+            if (payload.new.sender_id !== currentUser.id) {
+              window.updateUnreadBadge();
+            }
+          })
+          .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'direct_messages' }, payload => {
+             window.updateUnreadBadge();
+          })
+          .subscribe();
+          
+        window.updateUnreadBadge();
+      };
+
+    </script>
     <script type="module">
       import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
@@ -409,8 +566,8 @@
         modal.className = "fixed inset-0 bg-black/50 flex items-center justify-center z-[5000] p-4 backdrop-blur-sm";
         modal.innerHTML = `
           <div class="bg-bg border border-border rounded-lg p-6 max-w-sm w-full shadow-xl">
-            <h3 class="text-xl font-serif font-bold mb-4">${title}</h3>
-            <p class="text-text/70 mb-6">${message}</p>
+            <h3 class="text-xl font-serif font-bold mb-4">${window.sanitize(title)}</h3>
+            <p class="text-text/70 mb-6">${window.sanitize(message)}</p>
             <div class="flex gap-4">
               <button id="global-confirm-cancel" class="flex-1 py-2 border border-border rounded font-medium hover:bg-surface transition-colors">Cancel</button>
               <button id="global-confirm-ok" class="flex-1 py-2 bg-red-600 text-white rounded font-medium hover:bg-red-700 transition-colors">Confirm</button>
@@ -433,7 +590,7 @@
         modal.innerHTML = `
           <div class="bg-surface border border-border rounded-xl shadow-2xl max-w-md w-full max-h-[80vh] flex flex-col transform transition-all scale-95 opacity-0" id="user-list-modal-content">
             <div class="p-4 border-b border-border flex justify-between items-center">
-              <h3 class="text-xl font-serif font-bold">${title}</h3>
+              <h3 class="text-xl font-serif font-bold">${window.sanitize(title)}</h3>
               <button id="close-user-list" class="text-text/40 hover:text-text text-2xl">&times;</button>
             </div>
             <div class="flex-1 overflow-y-auto p-2" id="user-list-container">
@@ -445,8 +602,8 @@
                     ${u.avatar_url ? `<img src="${u.avatar_url}" class="w-full h-full object-cover" referrerPolicy="no-referrer">` : `<div class="w-full h-full flex items-center justify-center text-accent font-bold">${u.username[0].toUpperCase()}</div>`}
                   </div>
                   <div class="flex-1 min-w-0">
-                    <div class="font-bold text-sm truncate group-hover:text-accent transition-colors">${u.display_name || u.username}</div>
-                    <div class="text-xs text-text/40 truncate">@${u.username}</div>
+                    <div class="font-bold text-sm truncate group-hover:text-accent transition-colors">${window.sanitize(u.display_name || u.username)}</div>
+                    <div class="text-xs text-text/40 truncate">@${window.sanitize(u.username)}</div>
                   </div>
                   <div class="text-accent opacity-0 group-hover:opacity-100 transition-opacity">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path></svg>
@@ -481,7 +638,7 @@
       // 12. Share Profile Modal
       window.showShareModal = (title, username) => {
         const profileUrl = `${window.location.origin}${window.location.pathname}#/profile/${username}`;
-        const shareText = `Check out ${title}'s writing desk on Inkroot!`;
+        const shareText = `Check out ${window.sanitize(title)}'s writing desk on Inkroot!`;
         
         const modal = document.createElement("div");
         modal.className = "fixed inset-0 bg-black/50 flex items-center justify-center z-[5000] p-4 backdrop-blur-sm";
@@ -495,28 +652,28 @@
             <!-- Preview Card -->
             <div class="bg-bg border border-border rounded-lg p-4 mb-6 text-center">
               <div class="w-16 h-16 rounded-full bg-accent/10 border border-border mx-auto mb-3 flex items-center justify-center text-accent font-serif text-2xl font-bold">
-                ${title[0].toUpperCase()}
+                ${window.sanitize(title[0].toUpperCase())}
               </div>
-              <h4 class="font-serif font-bold text-lg">${title}</h4>
-              <p class="text-text/40 text-xs mb-4">@${username}</p>
+              <h4 class="font-serif font-bold text-lg">${window.sanitize(title)}</h4>
+              <p class="text-text/40 text-xs mb-4">@${window.sanitize(username)}</p>
               <div class="inline-block px-4 py-1 bg-accent/10 text-accent rounded-full text-xs font-bold uppercase tracking-widest">Inkroot Writer</div>
             </div>
 
             <!-- Social Links -->
             <div class="grid grid-cols-3 gap-4 mb-6">
-              <a href="https://twitter.com/intent/tweet?text=${encodeURIComponent(shareText)}&url=${encodeURIComponent(profileUrl)}" target="_blank" class="flex flex-col items-center gap-2 group">
+              <a href="https://twitter.com/intent/tweet?text=${encodeURIComponent(shareText)}&url=${encodeURIComponent(profileUrl)}" target="_blank" rel="noopener noreferrer" class="flex flex-col items-center gap-2 group">
                 <div class="w-12 h-12 rounded-full bg-[#1DA1F2]/10 flex items-center justify-center text-[#1DA1F2] group-hover:bg-[#1DA1F2] group-hover:text-white transition-all">
                   <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M23.953 4.57a10 10 0 01-2.825.775 4.958 4.958 0 002.163-2.723c-.951.555-2.005.959-3.127 1.184a4.92 4.92 0 00-8.384 4.482C7.69 8.095 4.067 6.13 1.64 3.162a4.822 4.822 0 00-.666 2.475c0 1.71.87 3.213 2.188 4.096a4.904 4.904 0 01-2.228-.616v.06a4.923 4.923 0 003.946 4.84 4.996 4.996 0 01-2.212.085 4.936 4.936 0 004.604 3.417 9.867 9.867 0 01-6.102 2.105c-.39 0-.779-.023-1.17-.067a13.995 13.995 0 007.557 2.209c9.053 0 13.998-7.496 13.998-13.985 0-.21 0-.42-.015-.63A9.935 9.935 0 0024 4.59z"/></svg>
                 </div>
                 <span class="text-[10px] uppercase font-bold tracking-tighter text-text/40">Twitter</span>
               </a>
-              <a href="https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(profileUrl)}" target="_blank" class="flex flex-col items-center gap-2 group">
+              <a href="https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(profileUrl)}" target="_blank" rel="noopener noreferrer" class="flex flex-col items-center gap-2 group">
                 <div class="w-12 h-12 rounded-full bg-[#1877F2]/10 flex items-center justify-center text-[#1877F2] group-hover:bg-[#1877F2] group-hover:text-white transition-all">
                   <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/></svg>
                 </div>
                 <span class="text-[10px] uppercase font-bold tracking-tighter text-text/40">Facebook</span>
               </a>
-              <a href="https://wa.me/?text=${encodeURIComponent(shareText + ' ' + profileUrl)}" target="_blank" class="flex flex-col items-center gap-2 group">
+              <a href="https://wa.me/?text=${encodeURIComponent(shareText + ' ' + profileUrl)}" target="_blank" rel="noopener noreferrer" class="flex flex-col items-center gap-2 group">
                 <div class="w-12 h-12 rounded-full bg-[#25D366]/10 flex items-center justify-center text-[#25D366] group-hover:bg-[#25D366] group-hover:text-white transition-all">
                   <svg class="w-5 h-5" fill="currentColor" viewBox="0 0 24 24"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L0 24l6.335-1.662c1.72 1.03 3.703 1.574 5.711 1.574h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/></svg>
                 </div>
@@ -624,39 +781,8 @@
         window.location.hash = window.lastHash;
       }
       
-      window.loadRoute = () => {
-        const hash = window.location.hash || window.lastHash || "#/";
-        
-        console.log(`[Router] Navigated to: ${hash}`);
-        sessionStorage.setItem("inkroot-last-route", hash);
-
-        // Hide sidebar on mobile after navigation
-        if (window.innerWidth < 768) {
-          const sidebar = document.getElementById('sidebar');
-          const backdrop = document.getElementById('sidebar-backdrop');
-          if (sidebar) {
-            sidebar.classList.add('-translate-x-full');
-          }
-          if (backdrop) {
-            backdrop.classList.add('hidden');
-          }
-        }
-
-        // Clear previous content
-        const appContent = document.getElementById("app-content");
-        if (window.lastHash === hash && appContent.innerHTML.trim() !== "") {
-          console.log(`[Router] Hash unchanged, skipping re-render: ${hash}`);
-          return;
-        }
-        window.lastHash = hash;
-        
-        appContent.innerHTML = `
-        <div class="p-8">
-          <h2 class="text-2xl font-serif mb-4">Route: ${hash}</h2>
-          <p class="text-text/70">Content for ${hash} will render here.</p>
-        </div>
-      `;
-      };
+      // Initial loadRoute placeholder (will be overwritten by centralized router at the end)
+      window.loadRoute = () => {};
 
       // Sidebar Toggle Logic
       const sidebar = document.getElementById('sidebar');
@@ -682,14 +808,6 @@
       toggleBtn.addEventListener('click', toggleSidebar);
       if (closeBtn) closeBtn.addEventListener('click', toggleSidebar);
       if (backdrop) backdrop.addEventListener('click', toggleSidebar);
-
-      window.addEventListener("hashchange", (e) => {
-        if (e.oldURL) {
-          const oldUrl = new URL(e.oldURL);
-          window.lastHash = oldUrl.hash || "#/";
-        }
-        window.loadRoute();
-      });
 
       // Initial route load
       window.loadRoute();
@@ -946,7 +1064,7 @@
 
           if (!user) {
             console.log("User not found for username:", decodedUsername);
-            appContent.innerHTML = `<div class="p-8 text-center"><h2 class="text-2xl font-serif">User not found (username: ${decodedUsername})</h2></div>`;
+            appContent.innerHTML = `<div class="p-8 text-center"><h2 class="text-2xl font-serif">User not found (username: ${window.sanitize(decodedUsername)})</h2></div>`;
             return;
           }
 
@@ -964,6 +1082,7 @@
 
           // Check if following
           let isFollowing = false;
+          let ownerFollowsCurrent = false;
           if (currentUser && !isOwnProfile) {
             const { data: followData } = await window.sb
               .from("follows")
@@ -972,6 +1091,17 @@
               .eq("following_id", user.id)
               .maybeSingle();
             isFollowing = !!followData;
+
+            const { data: ownerFollowData, error: ownerFollowError } = await window.sb
+              .from("follows")
+              .select("id")
+              .eq("user_id", user.id)
+              .eq("following_id", currentUser.id)
+              .maybeSingle();
+            
+            if (ownerFollowError) console.error("ownerFollowError:", ownerFollowError);
+            console.log("ownerFollowData:", ownerFollowData, "user.id:", user.id, "currentUser.id:", currentUser.id);
+            ownerFollowsCurrent = !!ownerFollowData;
           }
 
           const initials = (user.display_name || user.username || "?")
@@ -1009,10 +1139,10 @@
             return `
               <div class="${textureClass} border border-border rounded-lg p-6 shadow-sm hover:shadow-md transition-shadow flex flex-col h-full">
                 <div class="flex justify-between items-start mb-4">
-                  <h3 class="font-serif font-bold text-xl text-text line-clamp-2">${work.title}</h3>
-                  <span class="text-xs font-medium px-2 py-1 rounded-full border ${getGenreColor(work.genre)} shrink-0 ml-2">${work.genre || "Uncategorized"}</span>
+                  <h3 class="font-serif font-bold text-xl text-text line-clamp-2">${window.sanitize(work.title)}</h3>
+                  <span class="text-xs font-medium px-2 py-1 rounded-full border ${getGenreColor(work.genre)} shrink-0 ml-2">${window.sanitize(work.genre) || "Uncategorized"}</span>
                 </div>
-                <p class="text-text/80 leading-relaxed mb-6 text-sm flex-grow ${fontClass}">${excerpt}</p>
+                <p class="text-text/80 leading-relaxed mb-6 text-sm flex-grow ${fontClass}">${window.sanitize(excerpt)}</p>
                 <div class="flex justify-between items-center mt-auto pt-4 border-t border-border/50">
                   <span class="text-xs text-text/50">${new Date(dateToShow).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</span>
                   <a href="#/work/${work.id}" class="text-accent font-medium hover:underline text-sm">Read More →</a>
@@ -1025,10 +1155,10 @@
             return `
               <div class="relative group aspect-square overflow-hidden rounded-lg bg-surface border border-border cursor-pointer">
                 ${work.cover_url 
-                  ? `<img src="${work.cover_url}" alt="${work.title}" class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110">`
+                  ? `<img src="${work.cover_url}" alt="${window.sanitize(work.title)}" class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110">`
                   : `<div class="w-full h-full flex flex-col items-center justify-center p-4 text-center bg-accent/5">
                       <span class="text-4xl mb-2">📖</span>
-                      <h3 class="font-serif font-bold text-sm line-clamp-2">${work.title}</h3>
+                      <h3 class="font-serif font-bold text-sm line-clamp-2">${window.sanitize(work.title)}</h3>
                     </div>`
                 }
                 
@@ -1060,7 +1190,7 @@
             return `
               <div class="bg-surface border border-border rounded-lg p-4 flex justify-between items-center hover:bg-black/5 transition-colors">
                 <div>
-                  <h3 class="font-serif font-bold text-lg text-text">${work.title || "Untitled Draft"}</h3>
+                  <h3 class="font-serif font-bold text-lg text-text">${window.sanitize(work.title) || "Untitled Draft"}</h3>
                   <div class="flex gap-3 text-xs text-text/50 mt-1">
                     <span>Last edited: ${new Date(work.created_at).toLocaleDateString()}</span>
                     <span>•</span>
@@ -1076,15 +1206,26 @@
           <div class="max-w-5xl mx-auto p-8 lg:p-12">
             <!-- Hero Section -->
             <div class="flex flex-col md:flex-row gap-8 items-start mb-12">
-              <div class="w-32 h-32 rounded-full bg-accent2 text-bg flex items-center justify-center text-4xl font-serif font-bold shrink-0 shadow-lg overflow-hidden">
-                ${user.avatar_url ? `<img src="${user.avatar_url}" alt="Avatar" class="w-full h-full object-cover">` : initials}
+              <div class="w-32 h-32 shrink-0 shadow-lg">
+                ${window.renderAvatar(user, "w-full h-full")}
               </div>
               
               <div class="flex-1 w-full">
                 <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-4 w-full">
                   <div>
-                    <h1 class="text-4xl font-serif font-bold text-text">${user.display_name || user.username || "Anonymous"}</h1>
-                    <p class="text-text/60 mt-1">@${user.username || user.id.substring(0, 8)} • ${user.city || "Unknown City"} • ${user.role || "Writer"}</p>
+                    <div class="flex items-center gap-3 flex-wrap">
+                      <h1 class="text-4xl font-serif font-bold text-text">${window.renderUserName(user)}</h1>
+                      ${(() => {
+                        const now = new Date();
+                        const fiveMinsAgo = new Date(now.getTime() - 5 * 60000);
+                        const isOnline = user.last_active_at && new Date(user.last_active_at) > fiveMinsAgo;
+                        return `<div class="flex items-center gap-2 px-2.5 py-1 rounded-full bg-surface border border-border text-xs font-medium" title="${isOnline ? 'Online now' : 'Offline'}">
+                          <span class="w-2 h-2 rounded-full ${isOnline ? 'bg-green-500 shadow-[0_0_5px_rgba(34,197,94,0.5)] animate-pulse' : 'bg-gray-400'}"></span>
+                          <span class="${isOnline ? 'text-green-600' : 'text-text/50'}">${isOnline ? 'Online' : 'Offline'}</span>
+                        </div>`;
+                      })()}
+                    </div>
+                    <p class="text-text/60 mt-1">@${window.sanitize(user.username) || user.id.substring(0, 8)} • ${window.sanitize(user.city) || "Unknown City"} • ${window.renderUserTier(user)}</p>
                   </div>
                   <div class="flex gap-3 shrink-0">
                     ${user.tip_url ? `<a href="${user.tip_url}" target="_blank" class="px-4 py-2 border border-accent text-accent rounded hover:bg-accent/10 transition-colors font-medium">Tip Jar</a>` : ""}
@@ -1094,6 +1235,7 @@
                       <button id="follow-btn" class="px-6 py-2 ${isFollowing ? "bg-surface border border-border text-text" : "bg-accent text-bg"} rounded font-medium hover:opacity-90 transition-all">
                         ${isFollowing ? "Following" : "Follow"}
                       </button>
+                      <button id="message-btn" class="px-4 py-2 border border-border rounded hover:bg-black/5 transition-colors font-medium">Message</button>
                     `
                         : ""
                     }
@@ -1111,12 +1253,12 @@
                 </div>
                 
                 <p class="text-lg text-text/80 max-w-2xl mb-6 leading-relaxed">
-                  ${user.bio || "No bio provided yet."}
+                  ${window.sanitize(user.bio) || "No bio provided yet."}
                 </p>
                 
                 <div class="flex flex-wrap gap-6 text-sm">
                   <div class="flex items-center gap-2">
-                    <span class="font-bold text-accent text-lg">${user.lighthouse_points || 0}</span>
+                    <span class="font-bold text-accent text-lg">${window.renderLighthousePoints(user)}</span>
                     <span class="text-text/60 uppercase tracking-wider text-xs font-semibold">Lighthouse Pts</span>
                   </div>
                   <div class="flex items-center gap-2 cursor-pointer hover:opacity-80 transition-opacity" id="follower-stat">
@@ -1327,9 +1469,49 @@
                     ) + 1;
                 }
               } catch (err) {
-                window.showToast("Failed to update follow status", "error");
+                window.handleError(err, "Failed to update follow status");
               }
               followBtn.disabled = false;
+            };
+          }
+
+          const messageBtn = document.getElementById("message-btn");
+          if (messageBtn && currentUser) {
+            messageBtn.onclick = async () => {
+              if (!ownerFollowsCurrent && !isFollowing) {
+                window.showToast("You can only message users if one of you follows the other.", "error");
+                return;
+              }
+              messageBtn.disabled = true;
+              try {
+                // Check if conversation exists
+                const { data: existingConv } = await window.sb
+                  .from("conversations")
+                  .select("id")
+                  .or(`and(initiator_id.eq.${currentUser.id},receiver_id.eq.${user.id}),and(initiator_id.eq.${user.id},receiver_id.eq.${currentUser.id})`)
+                  .maybeSingle();
+                
+                if (existingConv) {
+                  window.location.hash = `#/messages/${existingConv.id}`;
+                } else {
+                  // Create new conversation
+                  const { data: newConv, error } = await window.sb
+                    .from("conversations")
+                    .insert({
+                      initiator_id: currentUser.id,
+                      receiver_id: user.id,
+                      status: 'pending'
+                    })
+                    .select()
+                    .single();
+                  
+                  if (error) throw error;
+                  window.location.hash = `#/messages/${newConv.id}`;
+                }
+              } catch (err) {
+                window.handleError(err, "Failed to start conversation.");
+                messageBtn.disabled = false;
+              }
             };
           }
 
@@ -1682,32 +1864,7 @@
         }
       };
 
-      // 4. Wire the router
-      const originalLoadRoute = window.loadRoute;
-      window.loadRoute = () => {
-        const hash = window.location.hash || window.lastHash || "#/";
-        console.log(`[Router] Navigated to: ${hash}`);
-
-        if (hash.startsWith("#/profile")) {
-          const parts = hash.split("/");
-          let username = parts[2];
-          if (username === "") username = undefined;
-          window.renderProfile(username);
-        } else if (hash === "#/about") {
-          window.renderAbout();
-        } else if (hash === "#/rules") {
-          window.renderRules();
-        } else {
-          // Fallback to original behavior
-          const appContent = document.getElementById("app-content");
-          appContent.innerHTML = `
-          <div class="p-8">
-            <h2 class="text-2xl font-serif mb-4">Route: ${hash}</h2>
-            <p class="text-text/70">Content for ${hash} will render here.</p>
-          </div>
-        `;
-        }
-      };
+      // 4. Router logic moved to centralized router at the end
 
       window.renderAbout = () => {
         const appContent = document.getElementById("app-content");
@@ -1813,19 +1970,39 @@
 
       // Update Auth Button click handler to open modal
       const authBtn = document.getElementById("auth-btn");
+      let heartbeatInterval = null;
       window.sb.auth.onAuthStateChange((event, session) => {
         if (session) {
+          window.setupGlobalMessageListener();
           authBtn.textContent = "Sign Out";
           authBtn.onclick = async () => {
             await window.sb.auth.signOut();
             window.showToast("Signed out successfully", "success");
             window.loadRoute();
           };
+          
+          // Heartbeat logic
+          if (!heartbeatInterval) {
+            const updatePresence = async () => {
+              try {
+                await window.sb.from("users").update({ last_active_at: new Date().toISOString() }).eq("id", session.user.id);
+              } catch (e) {
+                console.error("Presence update failed (column might be missing):", e);
+              }
+            };
+            updatePresence();
+            heartbeatInterval = setInterval(updatePresence, 60000); // Every 1 minute
+          }
+
           // Re-render current route to update currentUser in closures
           if (event === 'SIGNED_IN') {
             window.loadRoute();
           }
         } else {
+          if (heartbeatInterval) {
+            clearInterval(heartbeatInterval);
+            heartbeatInterval = null;
+          }
           authBtn.textContent = "Sign In";
           authBtn.onclick = () => {
             window.renderAuthModal();
@@ -1966,24 +2143,24 @@
 
           let marqueeText = "";
           if (siteAnnouncement) {
-            marqueeText += `📢 ${siteAnnouncement} &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;`;
+            marqueeText += `📢 ${window.sanitize(siteAnnouncement)} &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;`;
           }
           if (activeSpark) {
-            marqueeText += `🔥 New Weekly Spark Challenge: "${activeSpark.prompt_text}" - Accept the challenge in the Zen Chamber! &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;`;
+            marqueeText += `🔥 New Weekly Spark Challenge: "${window.sanitize(activeSpark.prompt_text)}" - Accept the challenge in the Zen Chamber! &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;`;
           }
 
           const renderFeaturedCard = (work, size = "small") => {
-            const authorName = work.author?.display_name || work.author?.username || "Anonymous";
+            const authorName = window.sanitize(work.author?.display_name || work.author?.username || "Anonymous");
             const excerpt = work.content ? work.content.replace(/<[^>]*>?/gm, "").substring(0, 120) + "..." : "";
             
             return `
               <a href="#/work/${work.id}" class="group block bg-surface border border-border p-6 md:p-8 rounded-xl hover:shadow-xl transition-all duration-500 hover:-translate-y-1">
                 <div class="flex justify-between items-start mb-4">
-                  <span class="text-[10px] uppercase tracking-[0.2em] font-bold text-accent/60">${work.genre || "Story"}</span>
+                  <span class="text-[10px] uppercase tracking-[0.2em] font-bold text-accent/60">${window.sanitize(work.genre) || "Story"}</span>
                   <span class="text-[10px] text-text/40">${work.word_count || 0} words</span>
                 </div>
-                <h3 class="text-2xl font-serif font-bold mb-3 group-hover:text-accent transition-colors leading-tight">${work.title}</h3>
-                <p class="text-text/60 text-sm leading-relaxed mb-6 line-clamp-3 italic">"${excerpt}"</p>
+                <h3 class="text-2xl font-serif font-bold mb-3 group-hover:text-accent transition-colors leading-tight">${window.sanitize(work.title)}</h3>
+                <p class="text-text/60 text-sm leading-relaxed mb-6 line-clamp-3 italic">"${window.sanitize(excerpt)}"</p>
                 <div class="pt-4 border-t border-border/30 flex items-center gap-3">
                   <div class="w-6 h-6 rounded-full bg-accent2/20 flex items-center justify-center text-[10px] font-bold text-accent2">
                     ${authorName.substring(0, 1).toUpperCase()}
@@ -2018,22 +2195,22 @@
                       </div>
                       
                       <h1 class="text-5xl md:text-7xl font-serif font-bold leading-[1.1] text-text">
-                        ${beaconWork.title}
+                        ${window.sanitize(beaconWork.title)}
                       </h1>
                       
                       <div class="text-xl md:text-2xl font-serif italic text-text/60 leading-relaxed">
-                        "${beaconWork.content ? beaconWork.content.replace(/<[^>]*>?/gm, "").substring(0, 200) + "..." : ""}"
+                        "${window.sanitize(beaconWork.content ? beaconWork.content.replace(/<[^>]*>?/gm, "").substring(0, 200) + "..." : "")}"
                       </div>
                       
                       <div class="flex flex-wrap items-center justify-center gap-8 pt-4">
                         <div class="flex items-center gap-4">
                           ${beaconWork.author?.avatar_url ? 
                             `<img src="${beaconWork.author.avatar_url}" class="w-12 h-12 rounded-full object-cover border-2 border-accent/20">` : 
-                            `<div class="w-12 h-12 rounded-full bg-accent text-bg flex items-center justify-center text-xl font-serif font-bold">${(beaconWork.author?.display_name || beaconWork.author?.username || "A").substring(0,1).toUpperCase()}</div>`
+                            `<div class="w-12 h-12 rounded-full bg-accent text-bg flex items-center justify-center text-xl font-serif font-bold">${window.sanitize(beaconWork.author?.display_name || beaconWork.author?.username || "A").substring(0,1).toUpperCase()}</div>`
                           }
                           <div class="text-left">
                             <div class="text-sm font-bold text-text">Written by</div>
-                            <a href="#/profile/${beaconWork.author?.username}" class="text-lg font-serif hover:text-accent transition-colors">${beaconWork.author?.display_name || beaconWork.author?.username}</a>
+                            <a href="#/profile/${beaconWork.author?.username}" class="text-lg font-serif hover:text-accent transition-colors">${window.sanitize(beaconWork.author?.display_name || beaconWork.author?.username)}</a>
                           </div>
                         </div>
                         
@@ -2053,7 +2230,7 @@
                   <div class="relative z-10 grid grid-cols-1 md:grid-cols-2 gap-8 items-center">
                     <div class="space-y-6">
                       <div class="inline-block px-3 py-1 bg-bg/20 rounded text-[10px] font-bold uppercase tracking-widest">Weekly Spark Challenge</div>
-                      <h2 class="text-3xl md:text-5xl font-serif font-bold leading-tight">"${activeSpark.prompt_text}"</h2>
+                      <h2 class="text-3xl md:text-5xl font-serif font-bold leading-tight">"${window.sanitize(activeSpark.prompt_text)}"</h2>
                       <p class="text-bg/80 text-lg italic">Ignite your creativity. Write your response in the Zen Chamber and win rare rewards.</p>
                       <div class="flex gap-4 pt-4">
                         <a href="#/spark" class="px-8 py-3 bg-bg text-accent rounded-full font-bold hover:scale-105 transition-transform">Accept Challenge</a>
@@ -2232,12 +2409,13 @@
                 ? work.content.replace(/<[^>]*>?/gm, "").substring(0, 150) +
                   "..."
                 : "";
-              const authorName =
+              const authorName = window.sanitize(
                 work.author?.display_name ||
                 work.author?.username ||
-                "Anonymous";
+                "Anonymous"
+              );
               const authorAvatar = work.author?.avatar_url
-                ? `<a href="#/profile/${work.author.username}" class="block w-8 h-8 rounded-full overflow-hidden border border-border/50 hover:border-accent transition-colors"><img src="${work.author.avatar_url}" class="w-full h-full object-cover"></a>`
+                ? `<a href="#/profile/${work.author.username}" class="block w-8 h-8 rounded-full overflow-hidden border border-border/50 hover:border-accent transition-colors"><img src="${work.author.avatar_url}" class="w-full h-full object-cover" referrerPolicy="no-referrer"></a>`
                 : `<a href="#/profile/${work.author?.username}" class="w-8 h-8 rounded-full bg-accent2 text-bg flex items-center justify-center text-xs font-bold hover:opacity-90 transition-opacity">${authorName.substring(0, 2).toUpperCase()}</a>`;
 
               const textureClass = work.paper_texture && work.paper_texture !== 'default' ? `texture-${work.paper_texture}` : 'bg-surface';
@@ -2258,10 +2436,10 @@
                     ${work.author?.city ? `<div class="text-xs text-text/50">📍 ${work.author.city}</div>` : ""}
                   </div>
                 </div>
-                <span class="text-xs font-medium px-2 py-1 rounded-full ${getGenreColor(work.genre)}">${work.genre || "Uncategorized"}</span>
+                <span class="text-xs font-medium px-2 py-1 rounded-full ${getGenreColor(work.genre)}">${window.sanitize(work.genre) || "Uncategorized"}</span>
               </div>
               
-              <h3 class="text-2xl font-serif font-bold mb-2 text-text">${work.title}</h3>
+              <h3 class="text-2xl font-serif font-bold mb-2 text-text">${window.sanitize(work.title)}</h3>
               
               <div class="flex gap-2 mb-4">
                 <span class="text-xs bg-bg border border-border px-2 py-1 rounded text-text/70">${work.word_count || 0} words</span>
@@ -2270,7 +2448,7 @@
                 <span class="text-xs bg-bg border border-border px-2 py-1 rounded text-text/70 flex items-center gap-1">💬 ${work.comments_count || 0}</span>
               </div>
               
-              <p class="text-text/80 leading-relaxed mb-4 text-sm ${fontClass}">${excerpt}</p>
+              <p class="text-text/80 leading-relaxed mb-4 text-sm ${fontClass}">${window.sanitize(excerpt)}</p>
               
               <div class="flex justify-between items-center mt-auto pt-4 border-t border-border/50">
                 <span class="text-xs text-text/50">${new Date(work.published_at || work.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}</span>
@@ -2308,10 +2486,10 @@
           console.log("Debug: Active writers (not banned):", activeWriters);
 
           feedContainer.innerHTML = activeWriters.map(writer => {
-            const name = writer.display_name || writer.username || "Anonymous";
+            const name = window.sanitize(writer.display_name || writer.username || "Anonymous");
             const initials = name.substring(0, 2).toUpperCase();
             const avatar = writer.avatar_url 
-              ? `<img src="${writer.avatar_url}" class="w-full h-full object-cover">`
+              ? `<img src="${writer.avatar_url}" class="w-full h-full object-cover" referrerPolicy="no-referrer">`
               : `<div class="w-full h-full bg-accent2 text-bg flex items-center justify-center font-bold">${initials}</div>`;
             
             return `
@@ -2320,8 +2498,8 @@
                   ${avatar}
                 </div>
                 <h3 class="font-serif font-bold text-xl mb-1">${name}</h3>
-                <p class="text-xs text-text/50 mb-3">@${writer.username || writer.id.substring(0,8)} • ${writer.city || "Unknown"}</p>
-                <p class="text-sm text-text/70 line-clamp-2 mb-4 h-10">${writer.bio || "A writer on Inkroot."}</p>
+                <p class="text-xs text-text/50 mb-3">@${window.sanitize(writer.username) || writer.id.substring(0,8)} • ${window.sanitize(writer.city) || "Unknown"}</p>
+                <p class="text-sm text-text/70 line-clamp-2 mb-4 h-10">${window.sanitize(writer.bio) || "A writer on Inkroot."}</p>
                 <div class="flex items-center gap-2 mb-6">
                   <span class="text-accent font-bold">${writer.lighthouse_points || 0}</span>
                   <span class="text-[10px] uppercase tracking-widest font-bold text-text/40">Lighthouse Pts</span>
@@ -2337,11 +2515,15 @@
         const updateFeedUI = async (loadMore = false) => {
           const feedContainer = document.getElementById("feed-container");
           const heroContainer = document.getElementById("hero-marquee-container");
+          const loadMoreBtn = document.getElementById("load-more-btn");
           
           feedContainer.classList.add("columns-1", "md:columns-2", "space-y-6");
           feedContainer.classList.remove("grid", "grid-cols-1", "md:grid-cols-2", "lg:grid-cols-3", "gap-6");
           
-          const loadMoreBtn = document.getElementById("load-more-btn");
+          if (loadMore && loadMoreBtn) {
+            loadMoreBtn.disabled = true;
+            loadMoreBtn.innerHTML = `<span class="animate-spin inline-block mr-2">⏳</span> Loading...`;
+          }
 
           if (!loadMore) {
             feedContainer.innerHTML =
@@ -2367,10 +2549,10 @@
                     <div class="flex overflow-x-auto gap-6 pb-2 snap-x hide-scrollbar">
                       ${heroWorks.map(hw => `
                         <a href="#/work/${hw.id}" class="min-w-[320px] max-w-[320px] shrink-0 snap-center bg-surface border border-border rounded-xl p-6 hover:border-accent transition-colors block">
-                          <h3 class="font-serif font-bold text-xl mb-2 truncate">${hw.title}</h3>
-                          <p class="text-sm text-text/70 line-clamp-3 mb-4 font-serif">${hw.content.replace(/<[^>]*>?/gm, '')}</p>
+                          <h3 class="font-serif font-bold text-xl mb-2 truncate">${window.sanitize(hw.title)}</h3>
+                          <p class="text-sm text-text/70 line-clamp-3 mb-4 font-serif">${window.sanitize(hw.content.replace(/<[^>]*>?/gm, ''))}</p>
                           <div class="flex items-center gap-2 text-xs text-text/50">
-                            <span class="font-bold text-accent">By ${hw.author?.display_name || hw.author?.username || 'Anonymous'}</span>
+                            <span class="font-bold text-accent">By ${window.sanitize(hw.author?.display_name || hw.author?.username || 'Anonymous')}</span>
                           </div>
                         </a>
                       `).join('')}
@@ -2395,6 +2577,10 @@
             tempDiv.innerHTML = renderWorks(newWorks);
             while (tempDiv.firstChild) {
               feedContainer.appendChild(tempDiv.firstChild);
+            }
+            if (loadMoreBtn) {
+              loadMoreBtn.disabled = false;
+              loadMoreBtn.textContent = "Load More";
             }
           } else {
             works = newWorks;
@@ -2850,16 +3036,16 @@
         try {
           const { data: work, error } = await window.sb
             .from("works")
-            .select("*, author:author_id(id, display_name, username, avatar_url, bio, city)")
+            .select("*, author:author_id(id, display_name, username, avatar_url, bio, city, role)")
             .eq("id", workId)
             .single();
 
           if (error) throw error;
           if (!work) throw new Error("Work not found");
 
-          const authorName = work.author?.display_name || work.author?.username || "Anonymous";
+          const authorName = window.sanitize(work.author?.display_name || work.author?.username || "Anonymous");
           const authorAvatar = work.author?.avatar_url 
-            ? `<img src="${work.author.avatar_url}" class="w-12 h-12 rounded-full object-cover border border-border">`
+            ? `<img src="${work.author.avatar_url}" class="w-12 h-12 rounded-full object-cover border border-border" referrerPolicy="no-referrer">`
             : `<div class="w-12 h-12 rounded-full bg-accent2 text-bg flex items-center justify-center text-lg font-bold border border-border">${authorName.substring(0, 1).toUpperCase()}</div>`;
 
           const textureClass = work.paper_texture && work.paper_texture !== 'default' ? `texture-${work.paper_texture}` : 'bg-surface';
@@ -2878,13 +3064,13 @@
                 <header class="p-8 md:p-12 border-b border-border bg-bg/30">
                   <div class="flex flex-wrap gap-3 mb-6">
                     <span class="px-3 py-1 rounded-full text-xs font-medium ${getGenreColor(work.genre)} border border-border/50">
-                      ${work.genre || "Uncategorized"}
+                      ${window.sanitize(work.genre) || "Uncategorized"}
                     </span>
                     <span class="px-3 py-1 rounded-full text-xs font-medium bg-surface border border-border text-text/50">
                       ${work.word_count || 0} words
                     </span>
                   </div>
-                  <h1 class="text-4xl md:text-6xl font-serif font-bold text-text mb-8 leading-tight">${work.title}</h1>
+                  <h1 class="text-4xl md:text-6xl font-serif font-bold text-text mb-8 leading-tight">${window.sanitize(work.title)}</h1>
                   
                   <div class="flex items-center gap-4">
                     ${authorAvatar}
@@ -2898,28 +3084,28 @@
                   </div>
                   
                   <!-- Author Actions (Boost) -->
-                  ${currentUser?.id === work.author_id ? `
+                  ${currentUser?.id === work.author_id || window.isAdminUser(currentUser) ? `
                     <div class="mt-8 pt-6 border-t border-border/30 flex items-center justify-between">
                       <div class="flex items-center gap-4">
-                        <div class="text-xs font-bold uppercase tracking-widest text-text/40">Author Tools</div>
+                        <div class="text-xs font-bold uppercase tracking-widest text-text/40">${currentUser?.id === work.author_id ? 'Author Tools' : 'Admin Tools'}</div>
                         ${work.is_boosted ? `
                           <div class="px-3 py-1 bg-accent2 text-bg text-[10px] font-bold rounded-full uppercase flex items-center gap-1">
                             <span>🚀</span> Boosted
                           </div>
                         ` : `
                           <button id="boost-work-btn" class="px-4 py-2 bg-accent2 text-bg rounded-lg text-xs font-bold hover:opacity-90 transition-all flex items-center gap-2">
-                            <span>🖊️</span> Boost this work (Uses 1 Ball Point)
+                            <span>🖊️</span> ${window.isAdminUser(currentUser) ? 'Admin: Free Boost' : 'Boost this work (Uses 1 Ball Point)'}
                           </button>
                         `}
                       </div>
-                      <a href="#/write?id=${work.id}" class="text-xs font-bold text-accent hover:underline">Edit Work</a>
+                      ${currentUser?.id === work.author_id ? `<a href="#/write?id=${work.id}" class="text-xs font-bold text-accent hover:underline">Edit Work</a>` : ''}
                     </div>
                   ` : ""}
                 </header>
 
                 <!-- Content -->
                 <div class="p-8 md:p-16 font-serif text-text/90 leading-relaxed text-xl space-y-6 ${fontClass}">
-                  ${work.content}
+                  ${typeof DOMPurify !== 'undefined' ? DOMPurify.sanitize(work.content) : work.content}
                 </div>
 
                 ${work.cta_link ? `
@@ -3003,12 +3189,12 @@
                 <div class="mt-12 border-t border-border pt-8">
                   <div class="flex items-center gap-2 mb-6">
                     <span class="text-xl">✒️</span>
-                    <h3 class="font-serif font-bold text-xl text-text/70 uppercase tracking-widest text-xs">Read Next in ${work.genre}</h3>
+                    <h3 class="font-serif font-bold text-xl text-text/70 uppercase tracking-widest text-xs">Read Next in ${window.sanitize(work.genre)}</h3>
                   </div>
                   <a href="#/work/${readNext.id}" class="block bg-surface border border-border rounded-xl p-8 hover:border-accent transition-colors group">
-                    <h4 class="font-serif font-bold text-3xl mb-3 group-hover:text-accent transition-colors">${readNext.title}</h4>
-                    <p class="text-text/70 line-clamp-3 mb-4 font-serif text-lg">${readNext.content.replace(/<[^>]*>?/gm, '')}</p>
-                    <div class="text-sm font-bold text-accent">By ${readNext.author?.display_name || readNext.author?.username || 'Anonymous'}</div>
+                    <h4 class="font-serif font-bold text-3xl mb-3 group-hover:text-accent transition-colors">${window.sanitize(readNext.title)}</h4>
+                    <p class="text-text/70 line-clamp-3 mb-4 font-serif text-lg">${window.sanitize(readNext.content.replace(/<[^>]*>?/gm, ''))}</p>
+                    <div class="text-sm font-bold text-accent">By ${window.sanitize(readNext.author?.display_name || readNext.author?.username || 'Anonymous')}</div>
                   </a>
                 </div>
               `;
@@ -3092,7 +3278,7 @@
 
               const { data: comments, error } = await window.sb
                 .from("comments")
-                .select("*, author:user_id(id, username, display_name, avatar_url)")
+                .select("*, author:user_id(id, username, display_name, avatar_url, role)")
                 .eq("work_id", workId)
                 .order("created_at", { ascending: false });
 
@@ -3113,7 +3299,7 @@
                 const isOwner = currentUser && c.user_id === currentUser.id;
                 const isAdmin = userRole === 'admin';
                 const isBlocked = c.status === 'blocked';
-                const cAuthorName = c.author?.display_name || c.author?.username || "Anonymous";
+                const cAuthorName = window.sanitize(c.author?.display_name || c.author?.username || "Anonymous");
                 
                 if (isBlocked && !isAdmin) {
                   return `
@@ -3131,12 +3317,12 @@
                 return `
                   <div class="flex gap-4 items-start ${isBlocked ? 'opacity-70 grayscale' : ''}" id="comment-${c.id}">
                     <div class="w-10 h-10 rounded-full bg-accent2/20 flex items-center justify-center text-sm font-bold shrink-0 overflow-hidden">
-                      ${c.author?.avatar_url ? `<img src="${c.author.avatar_url}" class="w-full h-full object-cover">` : cAuthorName.substring(0, 1).toUpperCase()}
+                      ${window.renderAvatar(c.author, "w-full h-full")}
                     </div>
                     <div class="flex-1 bg-surface border border-border p-4 rounded-xl relative group">
                       <div class="flex justify-between items-center mb-2">
                         <div class="flex items-center gap-2">
-                          <span class="font-bold text-sm">${cAuthorName}</span>
+                          <span class="font-bold text-sm">${window.renderUserName(c.author)}</span>
                           ${isBlocked ? '<span class="text-[8px] bg-red-100 text-red-600 px-1 rounded uppercase font-bold">Blocked</span>' : ''}
                         </div>
                         <div class="flex items-center gap-2">
@@ -3166,7 +3352,7 @@
                         </div>
                       </div>
                       <div class="comment-body" id="comment-body-${c.id}">
-                        <p class="text-sm text-text/80 leading-relaxed">${c.content}</p>
+                        <p class="text-sm text-text/80 leading-relaxed">${window.sanitize(c.content)}</p>
                       </div>
                     </div>
                   </div>
@@ -3309,10 +3495,12 @@
           const boostBtn = document.getElementById("boost-work-btn");
           if (boostBtn && currentUser) {
             boostBtn.onclick = async () => {
-              // Fetch user's current ball points
-              const { data: userData } = await window.sb.from("users").select("ball_points").eq("id", currentUser.id).single();
+              // Fetch user's current ball points and role
+              const { data: userData } = await window.sb.from("users").select("ball_points, role").eq("id", currentUser.id).single();
               
-              if ((userData?.ball_points || 0) < 1) {
+              const isAdmin = userData?.role === 'admin';
+
+              if (!isAdmin && (userData?.ball_points || 0) < 1) {
                 window.showToast("You need 1 Ball Point Pen to boost a work. Complete Spark challenges to earn them!", "error");
                 return;
               }
@@ -3321,18 +3509,20 @@
               boostBtn.textContent = "Boosting...";
 
               try {
-                // 1. Deduct Ball Point
-                await window.sb.from("users").update({ ball_points: userData.ball_points - 1 }).eq("id", currentUser.id);
+                // 1. Deduct Ball Point (if not admin)
+                if (!isAdmin) {
+                  await window.sb.from("users").update({ ball_points: userData.ball_points - 1 }).eq("id", currentUser.id);
+                }
                 
                 // 2. Mark work as boosted
                 await window.sb.from("works").update({ is_boosted: true, boosted_at: new Date().toISOString() }).eq("id", workId);
                 
-                window.showToast("Work boosted to the top of the feed! 🚀", "success");
+                window.showToast(isAdmin ? "Admin Boost Applied! 🚀" : "Work boosted to the top of the feed! 🚀", "success");
                 window.renderWork(workId); // Re-render
               } catch (err) {
                 window.showToast("Failed to boost work", "error");
                 boostBtn.disabled = false;
-                boostBtn.textContent = "Boost this work (Uses 1 Ball Point)";
+                boostBtn.textContent = isAdmin ? "Admin: Free Boost" : "Boost this work (Uses 1 Ball Point)";
               }
             };
           }
@@ -3348,34 +3538,14 @@
           appContent.innerHTML = `
             <div class="p-12 text-center">
               <h2 class="text-2xl font-serif font-bold text-red-500 mb-4">Error loading work</h2>
-              <p class="text-text/50 mb-8">${err.message}</p>
+              <p class="text-text/50 mb-8">${window.sanitize(err.message)}</p>
               <button onclick="window.history.back()" class="px-6 py-2 bg-accent text-bg rounded font-medium">Go Back</button>
             </div>
           `;
         }
       };
 
-      // 5. Update Router
-      const prevLoadRoute2 = window.loadRoute;
-      window.loadRoute = () => {
-        const hash = window.location.hash || window.lastHash || "#/";
-        if (hash === "#/") {
-          window.renderHome();
-        } else if (hash === "#/feed" || hash === "#/discover") {
-          window.renderFeed();
-        } else if (hash.startsWith("#/write")) {
-          window.renderWrite();
-        } else if (hash.startsWith("#/work/")) {
-          const parts = hash.split("/");
-          const workId = parts[parts.length - 1];
-          window.renderWork(workId);
-        } else {
-          prevLoadRoute2();
-        }
-      };
-
-      // Re-trigger
-      window.loadRoute();
+      // 5. Router logic moved to centralized router at the end
     </script>
 
     <!-- Gamification & Sharing Module -->
@@ -4022,19 +4192,7 @@
         window.currentSprintTimer.setTimer(25);
       };
 
-      // 3. Update Router
-      const prevLoadRoute3 = window.loadRoute;
-      window.loadRoute = () => {
-        const hash = window.location.hash || window.lastHash || "#/";
-        if (hash === "#/desk") {
-          window.renderSprintDesk();
-        } else {
-          prevLoadRoute3();
-        }
-      };
-
-      // Re-trigger
-      window.loadRoute();
+      // 3. Router logic moved to centralized router at the end
     </script>
 
     <!-- Literary Map & Events Module -->
@@ -4142,13 +4300,14 @@
               fillOpacity: 0.8,
             }).addTo(map);
 
-            const authorName =
-              pin.user?.display_name || pin.user?.username || "Anonymous";
+            const authorName = window.sanitize(
+              pin.user?.display_name || pin.user?.username || "Anonymous"
+            );
             marker.bindPopup(`
               <div class="font-sans">
-                <h3 class="font-serif font-bold text-lg m-0">${pin.name}</h3>
-                <span class="text-xs uppercase tracking-wider text-text/60">${pin.type}</span>
-                <p class="mt-2 mb-2 text-sm">${pin.description || ""}</p>
+                <h3 class="font-serif font-bold text-lg m-0">${window.sanitize(pin.name)}</h3>
+                <span class="text-xs uppercase tracking-wider text-text/60">${window.sanitize(pin.type)}</span>
+                <p class="mt-2 mb-2 text-sm">${window.sanitize(pin.description) || ""}</p>
                 <div class="text-xs text-text/50">Added by: ${authorName}</div>
               </div>
             `);
@@ -4308,10 +4467,11 @@
               const rsvpCount = rsvps.length;
               const isGoing = currentUserId && rsvps.includes(currentUserId);
 
-              const organizerName =
+              const organizerName = window.sanitize(
                 event.organizer?.display_name ||
                 event.organizer?.username ||
-                "Anonymous";
+                "Anonymous"
+              );
 
               return `
               <div class="bg-surface border border-border rounded-lg p-6 shadow-sm flex flex-col">
@@ -4323,14 +4483,14 @@
                   </div>
                 </div>
                 
-                <h3 class="text-2xl font-serif font-bold mb-2">${event.title}</h3>
+                <h3 class="text-2xl font-serif font-bold mb-2">${window.sanitize(event.title)}</h3>
                 <div class="text-sm text-text/70 mb-4 flex items-center gap-1">
                   <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>
-                  ${event.location}
+                  ${window.sanitize(event.location)}
                   ${event.lat && event.lng ? `<a href="#/map" onclick="window.lastMapCenter = [${event.lat}, ${event.lng}]; window.lastMapZoom = 15;" class="ml-1 text-accent hover:underline">(View on Map)</a>` : ""}
                 </div>
                 
-                <p class="text-text/80 text-sm mb-6 flex-1">${event.description || ''}</p>
+                <p class="text-text/80 text-sm mb-6 flex-1">${window.sanitize(event.description) || ''}</p>
                 
                 <div class="flex items-center justify-between mt-auto pt-4 border-t border-border">
                   <div class="text-xs text-text/50">
@@ -4350,7 +4510,7 @@
           document.querySelectorAll(".btn-rsvp").forEach((btn) => {
             btn.onclick = async (e) => {
               if (!currentUserId) {
-                window.showToast("Please sign in to RSVP.", "error");
+                window.handleError(null, "Please sign in to RSVP.");
                 return;
               }
 
@@ -4381,7 +4541,7 @@
                 );
                 await fetchAndRenderEvents();
               } catch (err) {
-                window.showToast("Failed to update RSVP.", "error");
+                window.handleError(err, "Failed to update RSVP.");
                 e.target.disabled = false;
               }
             };
@@ -4395,7 +4555,7 @@
         if (btnPostEvent) btnPostEvent.onclick = async () => {
           const { data } = await window.sb.auth.getSession();
           if (!data?.session?.user) {
-            window.showToast("Please sign in to post an event.", "error");
+            window.handleError(null, "Please sign in to post an event.");
             return;
           }
 
@@ -4495,6 +4655,11 @@
             const type = document.getElementById("ev-type").value;
             const description = document.getElementById("ev-desc").value;
 
+            if (!lat || !lng) {
+              window.showToast("Please search and confirm a location on the map first.", "error");
+              return;
+            }
+
             const eventDateTime = new Date(`${date}T${time}`).toISOString();
 
             const submitBtn = document.getElementById("btn-submit-ev");
@@ -4523,11 +4688,10 @@
               modal.remove();
               await fetchAndRenderEvents();
             } catch (err) {
-              console.error("Post event error:", err);
               if (err.message?.includes("column \"lat\" does not exist") || err.message?.includes("lat")) {
                 window.showToast("Database error: Please add 'lat', 'lng', and 'status' columns to your Supabase 'events' table.", "error");
               } else {
-                window.showToast(err.message, "error");
+                window.handleError(err);
               }
               submitBtn.disabled = false;
               submitBtn.textContent = "Post Event";
@@ -4536,21 +4700,7 @@
         };
       };
 
-      // 3. Update Router
-      const prevLoadRoute4 = window.loadRoute;
-      window.loadRoute = () => {
-        const hash = window.location.hash || window.lastHash || "#/";
-        if (hash === "#/map") {
-          window.renderMap();
-        } else if (hash === "#/events") {
-          window.renderEvents();
-        } else {
-          prevLoadRoute4();
-        }
-      };
-
-      // Re-trigger
-      window.loadRoute();
+      // 3. Router logic moved to centralized router at the end
     </script>
 
     <!-- Spark Challenge Module -->
@@ -4604,15 +4754,15 @@
                   <div class="relative z-10 flex flex-col md:flex-row gap-8 items-center">
                     <div class="shrink-0">
                       <div class="w-24 h-24 rounded-full bg-accent text-bg flex items-center justify-center text-4xl font-serif font-bold shadow-xl border-4 border-bg overflow-hidden">
-                        ${winner.author?.avatar_url ? `<img src="${winner.author.avatar_url}" class="w-full h-full object-cover">` : (winner.author?.display_name || winner.author?.username || "W").substring(0,1).toUpperCase()}
+                        ${winner.author?.avatar_url ? `<img src="${winner.author.avatar_url}" class="w-full h-full object-cover" referrerPolicy="no-referrer">` : (winner.author?.display_name || winner.author?.username || "W").substring(0,1).toUpperCase()}
                       </div>
                     </div>
                     <div class="flex-1 text-center md:text-left">
                       <div class="text-accent font-bold uppercase tracking-widest text-xs mb-2">Last Week's Spark Winner</div>
-                      <h3 class="text-3xl font-serif font-bold mb-2">${winner.title}</h3>
-                      <p class="text-text/70 italic mb-4 line-clamp-2">"${winner.content.replace(/<[^>]*>?/gm, "").substring(0, 150)}..."</p>
+                      <h3 class="text-3xl font-serif font-bold mb-2">${window.sanitize(winner.title)}</h3>
+                      <p class="text-text/70 italic mb-4 line-clamp-2">"${window.sanitize(winner.content.replace(/<[^>]*>?/gm, "").substring(0, 150))}..."</p>
                       <div class="flex flex-wrap justify-center md:justify-start gap-4 items-center">
-                        <span class="text-sm font-medium">by <a href="#/profile/${winner.author?.username}" class="text-accent hover:underline">${winner.author?.display_name || winner.author?.username}</a></span>
+                        <span class="text-sm font-medium">by <a href="#/profile/${winner.author?.username}" class="text-accent hover:underline">${window.sanitize(winner.author?.display_name || winner.author?.username)}</a></span>
                         <a href="#/work/${winner.id}" class="px-6 py-2 bg-accent text-bg rounded-full text-sm font-bold hover:shadow-lg transition-all">Read Winning Entry</a>
                       </div>
                     </div>
@@ -4625,7 +4775,7 @@
                   <div class="px-3 py-1 bg-accent/10 text-accent rounded-full text-sm font-bold uppercase tracking-widest">This Week's Prompt</div>
                   <div class="text-sm text-text/50">Updated every Friday</div>
                 </div>
-                <h2 class="text-3xl font-serif font-bold leading-tight">"${activeSpark.prompt_text}"</h2>
+                <h2 class="text-3xl font-serif font-bold leading-tight">"${window.sanitize(activeSpark.prompt_text)}"</h2>
                 
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-4">
                   <div class="p-4 border border-border rounded-xl bg-bg/30">
@@ -4724,7 +4874,7 @@
               <div class="flex items-center justify-between max-w-5xl mx-auto w-full">
                 <div class="space-y-1">
                   <div class="text-xs text-text/50 uppercase font-bold tracking-widest">Prompt</div>
-                  <div class="text-xl font-serif font-bold italic">"${activeSpark.prompt_text}"</div>
+                  <div class="text-xl font-serif font-bold italic">"${window.sanitize(activeSpark.prompt_text)}"</div>
                 </div>
                 
                 <div class="flex items-center gap-8">
@@ -4909,28 +5059,25 @@
         renderSparkHome();
       };
 
-      // Update Router
-      const prevLoadRouteSpark = window.loadRoute;
-      window.loadRoute = () => {
-        const hash = window.location.hash || window.lastHash || "#/";
-        if (hash === "#/spark") {
-          window.renderSpark();
-        } else if (hash === "#/spark-board") {
-          window.renderSparkBoard();
-        } else {
-          prevLoadRouteSpark();
-        }
-      };
+      // Router logic moved to centralized router at the end
 
       // Public Spark Board Module
       window.renderSparkBoard = async () => {
         const appContent = document.getElementById("app-content");
         appContent.innerHTML = `<div class="p-8 text-center"><div class="animate-pulse text-accent">Loading Spark Board...</div></div>`;
 
+        const { data: sessionData } = await window.sb.auth.getSession();
+        const currentUser = sessionData?.session?.user;
+        let isAdmin = false;
+        if (currentUser) {
+          const { data: userData } = await window.sb.from("users").select("role").eq("id", currentUser.id).maybeSingle();
+          isAdmin = userData?.role === 'admin';
+        }
+
         const [{ data: submissions, error }, { data: siteConfig }] = await Promise.all([
           window.sb
             .from("works")
-            .select("*, author:author_id(username, display_name, avatar_url)")
+            .select("*, author:author_id(username, display_name, avatar_url, role)")
             .eq("type", "spark")
             .eq("status", "published")
             .order("created_at", { ascending: false }),
@@ -4979,10 +5126,7 @@
 
             <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
               ${enriched.map((work, index) => {
-                const authorName = work.author?.display_name || work.author?.username || "Anonymous";
-                const authorAvatar = work.author?.avatar_url 
-                  ? `<a href="#/profile/${work.author.username}" class="block w-full h-full"><img src="${work.author.avatar_url}" class="w-full h-full object-cover"></a>` 
-                  : `<a href="#/profile/${work.author?.username}" class="w-full h-full flex items-center justify-center hover:bg-accent2/30 transition-colors">${authorName.substring(0,1).toUpperCase()}</a>`;
+                const authorAvatar = `<a href="#/profile/${work.author?.username}" class="block w-full h-full">${window.renderAvatar(work.author, "w-full h-full")}</a>`;
 
                 return `
                   <div class="bg-surface border ${work.is_winner ? 'border-accent shadow-lg shadow-accent/5 scale-105 z-10' : 'border-border'} rounded-2xl p-6 relative flex flex-col transition-transform hover:scale-[1.02]">
@@ -5000,18 +5144,21 @@
                       <div class="w-8 h-8 rounded-full bg-accent2/20 flex items-center justify-center text-xs font-bold overflow-hidden">
                         ${authorAvatar}
                       </div>
-                      <a href="#/profile/${work.author?.username}" class="text-sm font-bold hover:text-accent transition-colors">${authorName}</a>
+                      <a href="#/profile/${work.author?.username}" class="text-sm font-bold hover:text-accent transition-colors">${window.renderUserName(work.author)}</a>
                     </div>
 
-                    <h3 class="text-xl font-serif font-bold mb-3 line-clamp-2">${work.title}</h3>
-                    <p class="text-sm text-text/60 line-clamp-3 mb-6 italic leading-relaxed">"${work.content.replace(/<[^>]*>?/gm, "").substring(0, 120)}..."</p>
+                    <h3 class="text-xl font-serif font-bold mb-3 line-clamp-2">${window.sanitize(work.title)}</h3>
+                    <p class="text-sm text-text/60 line-clamp-3 mb-6 italic leading-relaxed">"${window.sanitize(work.content.replace(/<[^>]*>?/gm, "").substring(0, 120))}..."</p>
                     
                     <div class="mt-auto pt-4 border-t border-border/30 flex justify-between items-center">
                       <div class="flex gap-4 text-xs font-bold text-text/40">
                         <span>❤️ ${work.likes_count}</span>
                         <span>💬 ${work.comments_count}</span>
                       </div>
-                      <a href="#/work/${work.id}" class="text-accent text-xs font-bold hover:underline">Read Entry →</a>
+                      <div class="flex items-center gap-3">
+                        ${isAdmin ? `<button onclick="event.stopPropagation(); window.deleteWork('${work.id}')" class="text-xs text-red-500 hover:text-red-600 font-bold" title="Admin: Delete Post">Delete</button>` : ''}
+                        <a href="#/work/${work.id}" class="text-accent text-xs font-bold hover:underline">Read Entry →</a>
+                      </div>
                     </div>
                   </div>
                 `;
@@ -5484,19 +5631,7 @@
         await fetchWalletData();
       };
 
-      // Update Router
-      const prevLoadRouteWallet = window.loadRoute;
-      window.loadRoute = () => {
-        const hash = window.location.hash || window.lastHash || "#/";
-        if (hash === "#/wallet") {
-          window.renderWallet();
-        } else {
-          prevLoadRouteWallet();
-        }
-      };
-
-      // Re-trigger
-      window.loadRoute();
+      // Router logic moved to centralized router at the end
     </script>
 
     <!-- Admin Dashboard Module -->
@@ -5629,7 +5764,7 @@
             }).select().single();
 
             if (createError) {
-              window.showToast("Failed to start support ticket.", "error");
+              window.handleError(createError, "Failed to start support ticket.");
               return;
             }
             ticket = newTicket;
@@ -5645,7 +5780,7 @@
           });
 
           if (error) {
-            window.showToast("Failed to send message.", "error");
+            window.handleError(error, "Failed to send message.");
           } else {
             // Update ticket updated_at and status
             await window.sb.from("support_tickets").update({ 
@@ -5671,7 +5806,8 @@
         const { data: tickets } = await window.sb
           .from("support_tickets")
           .select("*, user:user_id(username, display_name)")
-          .order("updated_at", { ascending: false });
+          .order("updated_at", { ascending: false })
+          .limit(50);
 
         return `
           <section class="space-y-6">
@@ -5709,6 +5845,397 @@
         `;
       };
 
+      // Direct Messages Module
+      window.renderMessages = async (activeConvId) => {
+        const appContent = document.getElementById("app-content");
+        appContent.innerHTML = `<div class="p-8 text-center"><div class="animate-pulse text-accent">Loading Messages...</div></div>`;
+
+        const { data: sessionData } = await window.sb.auth.getSession();
+        const currentUser = sessionData?.session?.user;
+
+        if (!currentUser) {
+          appContent.innerHTML = `<div class="p-8 text-center"><h2 class="text-2xl font-serif">Please sign in to view messages</h2></div>`;
+          return;
+        }
+
+        // Fetch conversations
+        const { data: convs, error: convsError } = await window.sb
+          .from("conversations")
+          .select("*, initiator:initiator_id(id, username, display_name, avatar_url), receiver:receiver_id(id, username, display_name, avatar_url)")
+          .or(`initiator_id.eq.${currentUser.id},receiver_id.eq.${currentUser.id}`)
+          .order("updated_at", { ascending: false });
+
+        if (convsError) {
+          window.handleError(convsError, "Failed to load conversations.");
+          return;
+        }
+
+        // Fetch blocks
+        const { data: blocks } = await window.sb
+          .from("user_blocks")
+          .select("*")
+          .or(`blocker_id.eq.${currentUser.id},blocked_id.eq.${currentUser.id}`);
+
+        const blockedUserIds = new Set(blocks?.map(b => b.blocker_id === currentUser.id ? b.blocked_id : b.blocker_id) || []);
+
+        appContent.innerHTML = `
+          <div class="max-w-6xl mx-auto p-4 md:p-8 h-[calc(100vh-80px)] flex flex-col">
+            <h1 class="text-3xl font-serif font-bold mb-6 shrink-0">Messages</h1>
+            
+            <div class="flex-1 bg-surface border border-border rounded-xl overflow-hidden flex flex-col md:flex-row shadow-sm min-h-0">
+              
+              <!-- Sidebar: Conversations List -->
+              <div class="w-full md:w-1/3 border-r border-border flex flex-col ${activeConvId ? 'hidden md:flex' : 'flex'}">
+                <div class="p-4 border-b border-border bg-bg/30 font-bold">Conversations</div>
+                <div class="flex-1 overflow-y-auto" id="conv-list">
+                  ${convs.length === 0 ? `<div class="p-8 text-center text-text/50 text-sm">No messages yet.</div>` : ''}
+                  ${convs.map(c => {
+                    const otherUser = c.initiator_id === currentUser.id ? c.receiver : c.initiator;
+                    const isBlocked = blockedUserIds.has(otherUser.id);
+                    const isActive = c.id === activeConvId;
+                    const avatar = otherUser.avatar_url ? `<img src="${otherUser.avatar_url}" class="w-full h-full object-cover" referrerPolicy="no-referrer">` : `<div class="w-full h-full bg-accent2 text-bg flex items-center justify-center font-bold text-xs">${(otherUser.display_name || otherUser.username || '?').substring(0,2).toUpperCase()}</div>`;
+                    
+                    return `
+                      <a href="#/messages/${c.id}" class="flex items-center gap-3 p-4 border-b border-border hover:bg-bg transition-colors ${isActive ? 'bg-bg border-l-4 border-l-accent' : ''} ${isBlocked ? 'opacity-50' : ''}">
+                        <div class="w-10 h-10 rounded-full overflow-hidden shrink-0 border border-border">
+                          ${avatar}
+                        </div>
+                        <div class="flex-1 min-w-0">
+                          <div class="flex justify-between items-baseline mb-1">
+                            <h3 class="font-bold text-sm truncate">${window.sanitize(otherUser.display_name || otherUser.username)}</h3>
+                            <span class="text-[10px] text-text/40 shrink-0">${new Date(c.updated_at).toLocaleDateString()}</span>
+                          </div>
+                          <div class="text-xs text-text/60 truncate flex items-center gap-2">
+                            ${c.status === 'pending' ? '<span class="px-1.5 py-0.5 bg-yellow-100 text-yellow-800 rounded text-[8px] uppercase font-bold">Pending</span>' : ''}
+                            ${c.status === 'rejected' ? '<span class="px-1.5 py-0.5 bg-red-100 text-red-800 rounded text-[8px] uppercase font-bold">Declined</span>' : ''}
+                            ${isBlocked ? '<span class="px-1.5 py-0.5 bg-red-100 text-red-800 rounded text-[8px] uppercase font-bold">Blocked</span>' : ''}
+                          </div>
+                        </div>
+                      </a>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+
+              <!-- Main: Chat Window -->
+              <div class="flex-1 flex flex-col bg-bg/10 ${!activeConvId ? 'hidden md:flex' : 'flex'} relative">
+                ${!activeConvId ? `
+                  <div class="flex-1 flex items-center justify-center text-text/40 italic">
+                    Select a conversation to start messaging
+                  </div>
+                ` : `
+                  <div id="chat-header" class="p-4 border-b border-border bg-surface flex justify-between items-center shrink-0">
+                    <div class="flex items-center gap-3">
+                      <a href="#/messages" class="md:hidden p-2 -ml-2 text-text/60 hover:text-text">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"></path></svg>
+                      </a>
+                      <div id="chat-title" class="font-bold">Loading...</div>
+                    </div>
+                    <button id="btn-block-user" class="text-xs text-red-500 hover:underline hidden">Block User</button>
+                  </div>
+                  
+                  <div id="chat-messages" class="flex-1 overflow-y-auto p-4 space-y-4">
+                    <div class="text-center text-accent animate-pulse">Loading messages...</div>
+                  </div>
+                  
+                  <div id="chat-actions" class="p-4 border-t border-border bg-surface shrink-0 hidden">
+                    <!-- Dynamic actions (Accept/Reject or Input) -->
+                  </div>
+                `}
+              </div>
+            </div>
+          </div>
+        `;
+
+        if (activeConvId) {
+          const activeConv = convs.find(c => c.id === activeConvId);
+          if (!activeConv) {
+            document.getElementById("chat-messages").innerHTML = `<div class="text-center text-red-500">Conversation not found.</div>`;
+            return;
+          }
+
+          const otherUser = activeConv.initiator_id === currentUser.id ? activeConv.receiver : activeConv.initiator;
+          const isInitiator = activeConv.initiator_id === currentUser.id;
+          const isBlocked = blockedUserIds.has(otherUser.id);
+          
+          document.getElementById("chat-title").innerHTML = `
+            <a href="#/profile/${otherUser.username}" class="hover:text-accent transition-colors">${window.sanitize(otherUser.display_name || otherUser.username)}</a>
+          `;
+
+          const blockBtn = document.getElementById("btn-block-user");
+          blockBtn.classList.remove("hidden");
+          blockBtn.textContent = isBlocked ? "Unblock User" : "Block User";
+          blockBtn.onclick = async () => {
+            blockBtn.disabled = true;
+            try {
+              if (isBlocked) {
+                await window.sb.from("user_blocks").delete().eq("blocker_id", currentUser.id).eq("blocked_id", otherUser.id);
+                window.showToast("User unblocked.", "success");
+              } else {
+                await window.sb.from("user_blocks").insert({ blocker_id: currentUser.id, blocked_id: otherUser.id });
+                window.showToast("User blocked.", "success");
+              }
+              window.renderMessages(activeConvId); // Reload
+            } catch (err) {
+              window.handleError(err, "Failed to update block status.");
+              blockBtn.disabled = false;
+            }
+          };
+
+          const chatActions = document.getElementById("chat-actions");
+          chatActions.classList.remove("hidden");
+
+          if (isBlocked) {
+            chatActions.innerHTML = `<div class="text-center text-red-500 text-sm py-2">You have blocked this user or they have blocked you.</div>`;
+          } else if (activeConv.status === 'rejected') {
+            chatActions.innerHTML = `<div class="text-center text-red-500 text-sm py-2">This message request was declined.</div>`;
+          } else if (activeConv.status === 'pending' && !isInitiator) {
+            chatActions.innerHTML = `
+              <div class="flex flex-col items-center gap-2">
+                <div class="text-sm text-text/70 mb-2">${window.sanitize(otherUser.display_name || otherUser.username)} wants to send you a message.</div>
+                <div class="flex gap-4 w-full max-w-xs">
+                  <button id="btn-reject-conv" class="flex-1 py-2 border border-red-200 text-red-600 bg-red-50 rounded hover:bg-red-100 transition-colors font-medium text-sm">Decline</button>
+                  <button id="btn-accept-conv" class="flex-1 py-2 bg-accent text-bg rounded hover:opacity-90 transition-opacity font-medium text-sm">Accept</button>
+                </div>
+              </div>
+            `;
+            document.getElementById("btn-accept-conv").onclick = async () => {
+              await window.sb.from("conversations").update({ status: 'accepted' }).eq("id", activeConvId);
+              window.renderMessages(activeConvId);
+            };
+            document.getElementById("btn-reject-conv").onclick = async () => {
+              await window.sb.from("conversations").update({ status: 'rejected' }).eq("id", activeConvId);
+              window.renderMessages(activeConvId);
+            };
+          } else {
+            // Accepted OR (Pending AND isInitiator)
+            chatActions.innerHTML = `
+              ${activeConv.status === 'pending' ? `<div class="text-center text-text/50 text-[10px] uppercase font-bold tracking-wider mb-3">Waiting for ${window.sanitize(otherUser.display_name || otherUser.username)} to accept</div>` : ''}
+              <form id="dm-form" class="flex gap-2">
+                <input type="text" id="dm-input" placeholder="Type a message..." required class="flex-1 px-4 py-2 rounded-full bg-bg border border-border focus:outline-none focus:border-accent text-text text-sm">
+                <button type="submit" class="w-10 h-10 rounded-full bg-accent text-bg flex items-center justify-center hover:opacity-90 transition-opacity shrink-0">
+                  <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8"></path></svg>
+                </button>
+              </form>
+            `;
+
+            document.getElementById("dm-form").onsubmit = async (e) => {
+              e.preventDefault();
+              const input = document.getElementById("dm-input");
+              const msg = input.value.trim();
+              if (!msg) return;
+              
+              input.value = "";
+              try {
+                await window.sb.from("direct_messages").insert({
+                  conversation_id: activeConvId,
+                  sender_id: currentUser.id,
+                  message: msg
+                });
+                await window.sb.from("conversations").update({ updated_at: new Date().toISOString() }).eq("id", activeConvId);
+              } catch (err) {
+                window.handleError(err, "Failed to send message.");
+              }
+            };
+          }
+
+          // Fetch and render messages
+          const fetchDMs = async () => {
+            const { data: messages, error } = await window.sb
+              .from("direct_messages")
+              .select("*")
+              .eq("conversation_id", activeConvId)
+              .order("created_at", { ascending: true });
+            
+            if (error) {
+              document.getElementById("chat-messages").innerHTML = `<div class="text-center text-red-500">Failed to load messages.</div>`;
+              return;
+            }
+
+            const chatMessages = document.getElementById("chat-messages");
+            if (messages.length === 0) {
+              chatMessages.innerHTML = `<div class="text-center text-text/40 py-8 text-sm">No messages yet. Say hi!</div>`;
+            } else {
+              chatMessages.innerHTML = messages.map(msg => {
+                const isMine = msg.sender_id === currentUser.id;
+                return `
+                  <div class="flex ${isMine ? 'justify-end' : 'justify-start'}">
+                    <div class="max-w-[75%] p-3 rounded-2xl ${isMine ? 'bg-accent text-bg rounded-tr-none' : 'bg-surface border border-border rounded-tl-none'}">
+                      <div class="text-sm break-words">${window.sanitize(msg.message)}</div>
+                      <div class="text-[9px] ${isMine ? 'text-bg/60' : 'text-text/40'} mt-1 text-right">${new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>
+                    </div>
+                  </div>
+                `;
+              }).join('');
+              chatMessages.scrollTop = chatMessages.scrollHeight;
+            }
+
+            // Mark as read
+            const unreadIds = messages.filter(m => !m.is_read && m.sender_id !== currentUser.id).map(m => m.id);
+            if (unreadIds.length > 0) {
+              await window.sb.from("direct_messages").update({ is_read: true }).in("id", unreadIds);
+              window.updateUnreadBadge();
+            }
+          };
+
+          await fetchDMs();
+
+          // Realtime subscription for this conversation
+          if (window.currentConvSub) window.currentConvSub.unsubscribe();
+          window.currentConvSub = window.sb
+            .channel(`conv-${activeConvId}`)
+            .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'direct_messages', filter: `conversation_id=eq.${activeConvId}` }, () => {
+              fetchDMs();
+            })
+            .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'conversations', filter: `id=eq.${activeConvId}` }, () => {
+              window.renderMessages(activeConvId); // Reload if status changes
+            })
+            .subscribe();
+        } else {
+          if (window.currentConvSub) {
+            window.currentConvSub.unsubscribe();
+            window.currentConvSub = null;
+          }
+        }
+      };
+
+      const renderAdminDMsModeration = async () => {
+        const { data: conversations } = await window.sb
+          .from("conversations")
+          .select("*, initiator:initiator_id(username, display_name), receiver:receiver_id(username, display_name)")
+          .order("updated_at", { ascending: false })
+          .limit(20);
+
+        if (!conversations || conversations.length === 0) {
+          return `
+            <section>
+              <h2 class="text-2xl font-serif font-bold mb-6">Direct Messages Moderation</h2>
+              <div class="bg-surface border border-border rounded-lg p-8 text-center text-text/60 shadow-sm">
+                No conversations found.
+              </div>
+            </section>
+          `;
+        }
+
+        return `
+          <section>
+            <div class="flex items-center justify-between mb-6">
+              <h2 class="text-2xl font-serif font-bold">Direct Messages Moderation</h2>
+              <div class="text-sm text-text/60">Recent Conversations</div>
+            </div>
+            <div class="bg-surface border border-border rounded-lg overflow-hidden shadow-sm">
+              <div class="grid grid-cols-1 md:grid-cols-3 h-[500px]">
+                <!-- Conversations List -->
+                <div class="border-r border-border flex flex-col">
+                  <div class="p-4 border-b border-border bg-bg/50 font-medium text-sm">Conversations</div>
+                  <div class="flex-1 overflow-y-auto" id="admin-dm-list">
+                    ${conversations.map(conv => `
+                      <button class="w-full text-left p-4 border-b border-border hover:bg-black/5 transition-colors admin-dm-btn" data-id="${conv.id}">
+                        <div class="flex justify-between items-start mb-1">
+                          <div class="font-medium text-sm truncate">
+                            ${window.sanitize(conv.initiator?.display_name || conv.initiator?.username)} & ${window.sanitize(conv.receiver?.display_name || conv.receiver?.username)}
+                          </div>
+                          <div class="text-[10px] text-text/50 whitespace-nowrap ml-2">${new Date(conv.updated_at).toLocaleDateString()}</div>
+                        </div>
+                        <div class="text-xs text-text/60 flex items-center gap-2">
+                          <span class="w-2 h-2 rounded-full ${conv.status === 'accepted' ? 'bg-green-500' : conv.status === 'rejected' ? 'bg-red-500' : 'bg-yellow-500'}"></span>
+                          ${conv.status}
+                        </div>
+                      </button>
+                    `).join('')}
+                  </div>
+                </div>
+                <!-- Messages View -->
+                <div class="md:col-span-2 bg-surface flex flex-col overflow-hidden" id="admin-dm-container">
+                  <div class="flex-1 flex items-center justify-center text-text/40 text-sm">
+                    Select a conversation to view messages
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        `;
+      };
+
+      window.renderMarketplace = async () => {
+        const appContent = document.getElementById("app-content");
+        appContent.innerHTML = `<div class="p-8 text-center"><div class="animate-pulse text-accent font-serif text-xl">Loading The Gallery...</div></div>`;
+
+        try {
+          const { data: showcaseWorks, error } = await window.sb
+            .from("works")
+            .select("*, author:author_id(username, display_name, avatar_url, role)")
+            .eq("type", "showcase")
+            .eq("status", "published")
+            .order("created_at", { ascending: false });
+
+          if (error) throw error;
+
+          const renderMarketplaceCard = (work, index) => {
+            const delay = (index % 10) * 0.1;
+            return `
+              <div class="group break-inside-avoid mb-8 bg-surface border border-border rounded-2xl overflow-hidden hover:shadow-2xl transition-all duration-500 hover:-translate-y-2 flex flex-col" style="animation: galleryFadeIn 0.6s ease-out ${delay}s forwards; opacity: 0;">
+                <div class="relative aspect-[3/4] overflow-hidden bg-bg/50 shrink-0">
+                  ${work.cover_url 
+                    ? `<img src="${work.cover_url}" alt="${window.sanitize(work.title)}" class="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105" loading="lazy">`
+                    : `<div class="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-accent/5">
+                        <span class="text-6xl mb-4 opacity-50">📖</span>
+                        <span class="font-serif font-bold text-2xl leading-tight text-accent">${window.sanitize(work.title)}</span>
+                      </div>`
+                  }
+                  <div class="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500 pointer-events-none"></div>
+                </div>
+                
+                <div class="p-6 md:p-8 flex flex-col flex-1">
+                  <div class="mb-4">
+                    <h3 class="font-serif font-bold text-2xl text-text leading-tight mb-1 group-hover:text-accent transition-colors">${window.sanitize(work.title)}</h3>
+                    <p class="text-sm text-text/50 uppercase tracking-widest font-medium">By ${window.renderUserName(work.author)}</p>
+                  </div>
+                  
+                  <p class="text-text/70 text-sm leading-relaxed mb-8 line-clamp-4 flex-1">${window.sanitize(work.content || "No description provided.")}</p>
+                  
+                  <div class="mt-auto pt-4 border-t border-border/50 flex items-center justify-between shrink-0">
+                    <span class="text-xs font-medium text-text/40 uppercase tracking-wider">Showcase</span>
+                    <a href="${work.purchase_url}" target="_blank" rel="noopener noreferrer" class="px-6 py-2.5 bg-accent text-bg rounded-full font-medium hover:bg-accent2 hover:scale-105 transition-all duration-300 shadow-lg shadow-accent/20 flex items-center gap-2">
+                      <span>Order Now</span>
+                      <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"></path></svg>
+                    </a>
+                  </div>
+                </div>
+              </div>
+            `;
+          };
+
+          appContent.innerHTML = `
+            <style>
+              @keyframes galleryFadeIn {
+                from { opacity: 0; transform: translateY(30px); }
+                to { opacity: 1; transform: translateY(0); }
+              }
+            </style>
+            <div class="max-w-[1400px] mx-auto p-4 md:p-8 lg:p-12">
+              <header class="mb-16 text-center max-w-3xl mx-auto" style="animation: galleryFadeIn 0.8s ease-out forwards;">
+                <h1 class="text-5xl md:text-7xl font-serif font-bold text-accent mb-6 tracking-tight">The Gallery</h1>
+                <p class="text-lg md:text-xl text-text/60 leading-relaxed">A curated collection of published works, physical copies, and artwork from the Inkroot community.</p>
+              </header>
+
+              <div class="columns-1 sm:columns-2 lg:columns-3 xl:columns-4 gap-8 space-y-8">
+                ${showcaseWorks && showcaseWorks.length > 0 
+                  ? showcaseWorks.map((work, i) => renderMarketplaceCard(work, i)).join("") 
+                  : `<div class="col-span-full p-16 text-center text-text/50 border border-border border-dashed rounded-2xl bg-surface/30 break-inside-avoid">
+                      <span class="text-4xl mb-4 block">🖼️</span>
+                      <p class="text-xl font-serif">The gallery is currently empty.</p>
+                      <p class="text-sm mt-2">Check back later when writers add items to their showcase.</p>
+                    </div>`
+                }
+              </div>
+            </div>
+          `;
+        } catch (error) {
+          appContent.innerHTML = `<div class="p-8 text-center text-red-500">Failed to load gallery: ${error.message}</div>`;
+        }
+      };
+
       window.renderAdmin = async () => {
         const appContent = document.getElementById("app-content");
         appContent.innerHTML = `<div class="p-8 text-center"><div class="animate-pulse text-accent">Loading Admin Dashboard...</div></div>`;
@@ -5724,13 +6251,6 @@
           .select("role")
           .eq("id", sessionData.user.id)
           .single();
-
-        // Auto-promote the owner to admin
-        if (sessionData.user.email === "onlyforfayez@gmail.com" && userData?.role !== "admin") {
-          await window.sb.from("users").update({ role: "admin" }).eq("id", sessionData.user.id);
-          userData = { role: "admin" };
-          userError = null;
-        }
 
         if (userError || userData?.role !== "admin") {
           appContent.innerHTML = `<div class="p-8 text-center text-red-500 font-bold text-2xl mt-10">Access Denied: Admins Only.</div>`;
@@ -5829,20 +6349,23 @@
         const { data: allUsers } = await window.sb
           .from("users")
           .select("*")
-          .order("created_at", { ascending: false });
+          .order("created_at", { ascending: false })
+          .limit(100);
 
         // Fetch Sparks
         const { data: sparks } = await window.sb
           .from("sparks")
           .select("*")
-          .order("active_date", { ascending: false });
+          .order("active_date", { ascending: false })
+          .limit(50);
 
         // Fetch Published Works for Beacon
         const { data: publishedWorksListRaw } = await window.sb
           .from("works")
           .select("id, title, author:author_id(username)")
           .eq("status", "published")
-          .order("created_at", { ascending: false });
+          .order("created_at", { ascending: false })
+          .limit(100);
 
         // Fetch all likes and comments to avoid N+1 query problem which causes rate limiting
         const [{ data: allLikes }, { data: allComments }] = await Promise.all([
@@ -5864,6 +6387,22 @@
 
         // Sort by engagement
         publishedWorksList.sort((a, b) => b.engagement - a.engagement);
+
+        const now = new Date();
+        const fiveMinsAgo = new Date(now.getTime() - 5 * 60000);
+        
+        const onlineUsers = (allUsers || []).filter(u => u.last_active_at && new Date(u.last_active_at) > fiveMinsAgo);
+        const offlineUsers = (allUsers || []).filter(u => !u.last_active_at || new Date(u.last_active_at) <= fiveMinsAgo);
+
+        const formatTimeAgo = (dateString) => {
+          if (!dateString) return "Never";
+          const diff = Math.floor((now - new Date(dateString)) / 60000); // in minutes
+          if (diff < 1) return "Just now";
+          if (diff < 60) return `${diff}m ago`;
+          const hours = Math.floor(diff / 60);
+          if (hours < 24) return `${hours}h ago`;
+          return `${Math.floor(hours / 24)}d ago`;
+        };
 
         appContent.innerHTML = `
           <div class="max-w-6xl mx-auto p-4 md:p-8 space-y-12">
@@ -5895,8 +6434,62 @@
               </div>
             </div>
 
+            <!-- User Presence Dashboard -->
+            <section>
+              <div class="flex items-center justify-between mb-6">
+                <h2 class="text-2xl font-serif font-bold">User Presence</h2>
+                <div class="flex gap-4 text-sm font-medium">
+                  <span class="flex items-center gap-2"><span class="w-3 h-3 rounded-full bg-green-500 shadow-[0_0_8px_rgba(34,197,94,0.6)]"></span> ${onlineUsers.length} Online</span>
+                  <span class="flex items-center gap-2"><span class="w-3 h-3 rounded-full bg-gray-400"></span> ${offlineUsers.length} Offline</span>
+                </div>
+              </div>
+              <div class="bg-surface border border-border rounded-lg overflow-hidden shadow-sm">
+                <div class="max-h-[300px] overflow-y-auto">
+                  <table class="w-full text-left border-collapse">
+                    <thead class="bg-bg/50 border-b border-border sticky top-0 z-10">
+                      <tr>
+                        <th class="p-4 font-medium text-sm text-text/60">User</th>
+                        <th class="p-4 font-medium text-sm text-text/60">Status</th>
+                        <th class="p-4 font-medium text-sm text-text/60">Last Seen</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-border">
+                      ${(allUsers || []).sort((a, b) => new Date(b.last_active_at || 0) - new Date(a.last_active_at || 0)).map(u => {
+                        const isOnline = u.last_active_at && new Date(u.last_active_at) > fiveMinsAgo;
+                        return `
+                          <tr class="hover:bg-black/5 transition-colors">
+                            <td class="p-4">
+                              <div class="flex items-center gap-3">
+                                <img src="${u.avatar_url || `https://api.dicebear.com/7.x/initials/svg?seed=${u.username}`}" class="w-8 h-8 rounded-full object-cover border border-border">
+                                <div>
+                                  <div class="font-medium text-sm">${window.sanitize(u.display_name || u.username)}</div>
+                                  <div class="text-xs text-text/50">@${window.sanitize(u.username)}</div>
+                                </div>
+                              </div>
+                            </td>
+                            <td class="p-4">
+                              <div class="flex items-center gap-2">
+                                <span class="w-2.5 h-2.5 rounded-full ${isOnline ? 'bg-green-500 shadow-[0_0_5px_rgba(34,197,94,0.5)]' : 'bg-gray-400'}"></span>
+                                <span class="text-sm ${isOnline ? 'text-green-600 font-medium' : 'text-text/60'}">${isOnline ? 'Online' : 'Offline'}</span>
+                              </div>
+                            </td>
+                            <td class="p-4 text-sm text-text/60">
+                              ${isOnline ? 'Active now' : formatTimeAgo(u.last_active_at)}
+                            </td>
+                          </tr>
+                        `;
+                      }).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+
             <!-- Support Chat Moderation -->
             ${await renderAdminSupport()}
+
+            <!-- Direct Messages Moderation -->
+            ${await renderAdminDMsModeration()}
 
             <!-- Payment Requests Moderation -->
             <section>
@@ -5959,8 +6552,8 @@
                       .map(
                         (work) => `
                       <tr class="hover:bg-bg/50 transition-colors">
-                        <td class="p-4 font-medium">${work.title}</td>
-                        <td class="p-4 text-text/70">${work.author?.username || "Unknown"}</td>
+                        <td class="p-4 font-medium">${window.sanitize(work.title)}</td>
+                        <td class="p-4 text-text/70">${window.sanitize(work.author?.username) || "Unknown"}</td>
                         <td class="p-4">
                           <span class="px-2 py-1 rounded-full text-xs ${work.status === "published" ? "bg-green-500/20 text-green-600" : "bg-yellow-500/20 text-yellow-600"}">
                             ${work.status}
@@ -5997,8 +6590,8 @@
                       .map(
                         (event) => `
                       <tr class="hover:bg-bg/50 transition-colors">
-                        <td class="p-4 font-medium">${event.title}</td>
-                        <td class="p-4 text-text/70">${event.organizer?.username || "Unknown"}</td>
+                        <td class="p-4 font-medium">${window.sanitize(event.title)}</td>
+                        <td class="p-4 text-text/70">${window.sanitize(event.organizer?.username) || "Unknown"}</td>
                         <td class="p-4">
                           <span class="px-2 py-1 rounded-full text-xs ${event.status === "published" ? "bg-green-500/20 text-green-600" : "bg-yellow-500/20 text-yellow-600"}">
                             ${event.status || 'pending'}
@@ -6063,7 +6656,7 @@
                       .map(
                         (u) => `
                       <tr class="hover:bg-bg/50 transition-colors ${u.is_banned ? "opacity-50" : ""}">
-                        <td class="p-4 font-medium">${u.username} ${u.is_banned ? "(Banned)" : ""}</td>
+                        <td class="p-4 font-medium">${window.sanitize(u.username)} ${u.is_banned ? "(Banned)" : ""}</td>
                         <td class="p-4">
                           <select class="role-select bg-bg border border-border rounded px-2 py-1 text-xs" data-id="${u.id}">
                             <option value="user" ${u.role === "user" ? "selected" : ""}>User</option>
@@ -6113,7 +6706,7 @@
                           (s) => `
                         <tr>
                           <td class="p-3 whitespace-nowrap text-text/60">${s.active_date}</td>
-                          <td class="p-3">${s.prompt_text}</td>
+                          <td class="p-3">${window.sanitize(s.prompt_text)}</td>
                           <td class="p-3">
                             <button class="btn-delete-spark px-3 py-1 bg-red-500 text-white rounded text-xs hover:opacity-90" data-id="${s.id}">Delete</button>
                           </td>
@@ -6132,7 +6725,7 @@
                 <h2 class="text-2xl font-serif font-bold mb-4 border-b border-border pb-2">Site Announcement</h2>
                 <div class="bg-surface border border-border rounded-lg p-6 shadow-sm mb-6">
                   <form id="update-announcement-form" class="flex flex-col gap-4">
-                    <textarea id="announcement-text" placeholder="Enter site announcement (leave blank to clear)..." rows="2" class="w-full px-4 py-2 rounded bg-bg border border-border focus:outline-none focus:border-accent text-text">${siteAnnouncement}</textarea>
+                    <textarea id="announcement-text" placeholder="Enter site announcement (leave blank to clear)..." rows="2" class="w-full px-4 py-2 rounded bg-bg border border-border focus:outline-none focus:border-accent text-text">${window.sanitize(siteAnnouncement)}</textarea>
                     <div class="flex justify-end">
                       <button type="submit" class="px-6 py-2 bg-accent text-bg rounded font-medium hover:opacity-90 transition-opacity">Update Announcement</button>
                     </div>
@@ -6190,9 +6783,9 @@
           leaderboardBody.innerHTML = enrichedSparkSubmissions.map(work => `
             <tr class="hover:bg-bg/50 transition-colors ${work.is_winner ? 'bg-accent/5' : ''}">
               <td class="p-4">
-                <a href="#/work/${work.id}" class="font-serif font-bold hover:text-accent transition-colors">${work.title}</a>
+                <a href="#/work/${work.id}" class="font-serif font-bold hover:text-accent transition-colors">${window.sanitize(work.title)}</a>
               </td>
-              <td class="p-4 text-text/70">${work.author?.display_name || work.author?.username || "Unknown"}</td>
+              <td class="p-4 text-text/70">${window.sanitize(work.author?.display_name || work.author?.username) || "Unknown"}</td>
               <td class="p-4">
                 <div class="flex gap-4 text-xs">
                   <span title="Likes">❤️ ${work.likes_count}</span>
@@ -6307,7 +6900,7 @@
               .update({ role: newRole })
               .eq("id", id);
             if (error) {
-              window.showToast("Failed to update role.", "error");
+              window.handleError(error, "Failed to update role.");
             } else {
               window.showToast("Role updated.", "success");
             }
@@ -6341,7 +6934,7 @@
                 .update({ is_banned: true })
                 .eq("id", id);
               if (error) {
-                window.showToast("Failed to ban user.", "error");
+                window.handleError(error, "Failed to ban user.");
                 e.target.disabled = false;
               } else {
                 window.showToast("User banned.", "success");
@@ -6366,7 +6959,7 @@
             });
 
             if (error) {
-              window.showToast(error.message, "error");
+              window.handleError(error);
               btn.disabled = false;
             } else {
               window.showToast("Spark added!", "success");
@@ -6388,7 +6981,7 @@
             });
 
             if (error) {
-              window.showToast("Failed to update announcement.", "error");
+              window.handleError(error, "Failed to update announcement.");
               btn.disabled = false;
             } else {
               window.showToast("Announcement updated!", "success");
@@ -6422,7 +7015,7 @@
                 .delete()
                 .eq("id", id);
               if (error) {
-                window.showToast("Failed to delete spark.", "error");
+                window.handleError(error, "Failed to delete spark.");
                 e.target.disabled = false;
               } else {
                 window.showToast("Spark deleted.", "success");
@@ -6459,8 +7052,7 @@
               window.showToast("Payment approved and balance updated!", "success");
               window.renderAdmin();
             } catch (err) {
-              console.error("Approve payment error:", err);
-              window.showToast("Failed to approve payment.", "error");
+              window.handleError(err, "Failed to approve payment.");
               e.target.disabled = false;
             }
           };
@@ -6472,7 +7064,7 @@
             e.target.disabled = true;
             const { error } = await window.sb.from("payment_requests").update({ status: 'rejected' }).eq("id", id);
             if (error) {
-              window.showToast("Failed to reject payment.", "error");
+              window.handleError(error, "Failed to reject payment.");
               e.target.disabled = false;
             } else {
               window.showToast("Payment rejected.", "success");
@@ -6490,7 +7082,7 @@
               .update({ status: "published" })
               .eq("id", id);
             if (error) {
-              window.showToast("Failed to approve event.", "error");
+              window.handleError(error, "Failed to approve event.");
               e.target.disabled = false;
             } else {
               window.showToast("Event approved!", "success");
@@ -6580,6 +7172,66 @@
           };
         });
 
+        // Admin DM Moderation Logic
+        document.querySelectorAll(".admin-dm-btn").forEach(btn => {
+          btn.onclick = async (e) => {
+            const convId = e.currentTarget.dataset.id;
+            const dmContainer = document.getElementById("admin-dm-container");
+            
+            // Highlight selected
+            document.querySelectorAll(".admin-dm-btn").forEach(b => b.classList.remove("bg-black/5"));
+            e.currentTarget.classList.add("bg-black/5");
+
+            dmContainer.innerHTML = `<div class="flex-1 flex items-center justify-center"><div class="animate-pulse text-accent">Loading messages...</div></div>`;
+
+            const fetchDMs = async () => {
+              const { data: messages, error } = await window.sb
+                .from("direct_messages")
+                .select("*, sender:sender_id(username, display_name)")
+                .eq("conversation_id", convId)
+                .order("created_at", { ascending: true });
+
+              if (error) {
+                dmContainer.innerHTML = `<div class="text-center text-red-500 p-4">Error loading messages: ${error.message}</div>`;
+                return;
+              }
+
+              if (messages && messages.length > 0) {
+                dmContainer.innerHTML = `
+                  <div class="p-4 border-b border-border bg-bg/50 font-medium text-sm flex justify-between items-center">
+                    <span>Messages</span>
+                    <button id="admin-delete-conv-btn" class="px-3 py-1 bg-red-500 text-white rounded text-xs hover:bg-red-600 transition-colors">Delete Conversation</button>
+                  </div>
+                  <div id="admin-dm-history" class="flex-1 overflow-y-auto p-4 space-y-4 bg-bg/10">
+                    ${messages.map(msg => `
+                      <div class="flex justify-start">
+                        <div class="max-w-[85%] p-2 rounded-xl bg-surface border border-border">
+                          <div class="text-xs font-bold text-accent mb-1">${window.sanitize(msg.sender?.display_name || msg.sender?.username)}</div>
+                          <div class="text-sm break-words">${window.sanitize(msg.message)}</div>
+                          <div class="text-[9px] text-text/40 mt-1 text-right">${new Date(msg.created_at).toLocaleString()}</div>
+                        </div>
+                      </div>
+                    `).join('')}
+                  </div>
+                `;
+                const historyEl = document.getElementById("admin-dm-history");
+                if (historyEl) historyEl.scrollTop = historyEl.scrollHeight;
+
+                document.getElementById("admin-delete-conv-btn").onclick = async () => {
+                  if (confirm("Are you sure you want to delete this entire conversation? This action cannot be undone.")) {
+                    await window.sb.from("conversations").delete().eq("id", convId);
+                    window.renderAdmin();
+                  }
+                };
+              } else {
+                dmContainer.innerHTML = `<div class="flex-1 flex items-center justify-center text-text/40 text-sm">No messages in this conversation.</div>`;
+              }
+            };
+
+            fetchDMs();
+          };
+        });
+
         // Admin Support Chat Logic
         document.querySelectorAll(".btn-select-ticket").forEach(btn => {
           btn.onclick = async (e) => {
@@ -6650,7 +7302,7 @@
             statusSelect.onchange = async (e) => {
               const newStatus = e.target.value;
               const { error } = await window.sb.from("support_tickets").update({ status: newStatus, updated_at: new Date().toISOString() }).eq("id", ticketId);
-              if (error) window.showToast("Failed to update status", "error");
+              if (error) window.handleError(error, "Failed to update status");
               else window.showToast(`Ticket marked as ${newStatus}`, "success");
             };
 
@@ -6667,7 +7319,7 @@
                 sender_role: "admin"
               });
 
-              if (error) window.showToast("Failed to send reply", "error");
+              if (error) window.handleError(error, "Failed to send reply");
               else {
                 // Update ticket updated_at
                 await window.sb.from("support_tickets").update({ updated_at: new Date().toISOString() }).eq("id", ticketId);
@@ -6678,20 +7330,60 @@
         });
       };
 
-        // Update Router
-        const prevLoadRoute5 = window.loadRoute;
-        window.loadRoute = () => {
-          const hash = window.location.hash || window.lastHash || "#/";
-          if (hash === "#/admin") {
-            window.renderAdmin();
-          } else if (hash === "#/support") {
-            window.renderSupportChat();
-          } else {
-            prevLoadRoute5();
-          }
-        };
+        // Router logic moved to centralized router at the end
+    </script>
 
-      // Re-trigger
+    <!-- Centralized Router (Fixes Fragile Routing) -->
+    <script type="module">
+      window.loadRoute = () => {
+        const hash = window.location.hash || window.lastHash || "#/";
+        console.log(`[Router] Navigated to: ${hash}`);
+        sessionStorage.setItem("inkroot-last-route", hash);
+
+        // Hide sidebar on mobile after navigation
+        if (window.innerWidth < 768) {
+          const sidebar = document.getElementById('sidebar');
+          const backdrop = document.getElementById('sidebar-backdrop');
+          if (sidebar) sidebar.classList.add('-translate-x-full');
+          if (backdrop) backdrop.classList.add('hidden');
+        }
+
+        if (hash === "#/") window.renderHome();
+        else if (hash === "#/feed" || hash === "#/discover") window.renderFeed();
+        else if (hash.startsWith("#/write")) window.renderWrite();
+        else if (hash.startsWith("#/work/")) {
+          const parts = hash.split("/");
+          window.renderWork(parts[parts.length - 1]);
+        }
+        else if (hash.startsWith("#/profile")) {
+          const parts = hash.split("/");
+          let username = parts[2];
+          if (username === "") username = undefined;
+          window.renderProfile(username);
+        }
+        else if (hash === "#/about") window.renderAbout();
+        else if (hash === "#/rules") window.renderRules();
+        else if (hash === "#/desk") window.renderSprintDesk();
+        else if (hash === "#/map") window.renderMap();
+        else if (hash === "#/events") window.renderEvents();
+        else if (hash === "#/spark") window.renderSpark();
+        else if (hash === "#/spark-board") window.renderSparkBoard();
+        else if (hash === "#/wallet") window.renderWallet();
+        else if (hash.startsWith("#/messages")) {
+          const parts = hash.split("/");
+          window.renderMessages(parts[2]);
+        }
+        else if (hash === "#/admin") window.renderAdmin();
+        else if (hash === "#/marketplace") window.renderMarketplace();
+        else if (hash === "#/support") window.renderSupportChat();
+        else {
+          const appContent = document.getElementById("app-content");
+          if (appContent) appContent.innerHTML = `<div class="p-12 text-center text-text/50">Page not found.</div>`;
+        }
+      };
+
+      // Final trigger
+      window.addEventListener("hashchange", window.loadRoute);
       window.loadRoute();
     </script>
   </body>
